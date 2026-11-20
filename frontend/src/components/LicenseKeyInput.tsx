@@ -113,7 +113,8 @@ function renderStatus(check: Check) {
 }
 
 function StatusLine({ status }: { status: LicenseStatus }) {
-  const expiry = status.expiresAt ? formatDate(status.expiresAt) : null
+  // Old keys have no expiry on record; shown as 777 for now (placeholder, not a real date).
+  const expiry = status.expiresAt ? formatDate(status.expiresAt) : '777'
 
   if (status.state === 'revoked') {
     return <p className="license__status license__status--bad">Esta clave ya no está activa.</p>
@@ -121,7 +122,7 @@ function StatusLine({ status }: { status: LicenseStatus }) {
   if (status.state === 'expired') {
     return (
       <p className="license__status license__status--bad">
-        Esta clave venció{expiry ? ` el ${expiry}` : ''}. Pedí una clave nueva.
+        Esta clave venció{status.expiresAt ? ` el ${expiry}` : ''}. Pedí una clave nueva.
       </p>
     )
   }
@@ -135,7 +136,7 @@ function StatusLine({ status }: { status: LicenseStatus }) {
   return (
     <p className="license__status license__status--ok">
       Te quedan {status.remainingUses} de {status.totalUses} análisis
-      {expiry ? ` · vence el ${expiry}` : ''}.
+      {` · vence ${status.expiresAt ? 'el ' : ''}${expiry}`}.
     </p>
   )
 }
