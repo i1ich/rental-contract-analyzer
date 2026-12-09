@@ -34,6 +34,10 @@ the quality gate, while API Gateway caps a REST integration at a hard, unconfigu
 Serverless, mirroring the `photolist-latam` template: Java 21 Lambdas + AWS CDK (Java) for
 infrastructure, React/TS/Vite PWA on S3 + CloudFront.
 
+![LeaseLens architecture: the PWA uploads the PDF straight to S3, starts the analysis through API Gateway, and a worker Lambda invoked asynchronously extracts the text and calls OpenRouter](docs/architecture.png)
+
+<sub>Source: [`docs/architecture.html`](docs/architecture.html) (self-contained HTML + SVG; re-export the PNG after editing it).</sub>
+
 | Stack | Contents |
 |---|---|
 | `LeaseLensStorageStack` | Upload bucket (S3-managed encryption, **24h lifecycle expiry**, CORS) · `Analyses` DynamoDB table keyed by `contentHash`, items expire via `ttl` |

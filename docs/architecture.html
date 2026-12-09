@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LeaseLens · Architecture</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Geist', system-ui, sans-serif; background: #f5f5f5; color: #2d3142;
+           min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
+    .frame { max-width: 1200px; width: 100%; min-width: 0; }
+    .eyebrow { font-family: 'Geist Mono', monospace; font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em;
+               text-transform: uppercase; color: #4f5d75; margin-bottom: 0.5rem; }
+    h1 { font-family: 'Instrument Serif', serif; font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400;
+         letter-spacing: -0.02em; line-height: 1.15; margin-bottom: 1.5rem; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    svg { width: 100%; min-width: 1040px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · LeaseLens</p>
+    <h1>One upload, one async analysis</h1>
+    <div class="diagram-container">
+    <svg viewBox="0 0 1040 640" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-title architecture-desc">
+      <title id="architecture-title">LeaseLens architecture</title>
+      <desc id="architecture-desc">The PWA uploads a PDF straight to S3 with a presigned URL, starts an analysis through API Gateway, and a worker Lambda invoked asynchronously extracts the text and calls OpenRouter, keeping jobs, license keys and results in DynamoDB.</desc>
+      <defs>
+        <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="rgba(45,49,66,0.10)"/>
+        </pattern>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f5f5f5"/>
+      <rect width="100%" height="100%" fill="url(#dots)" opacity="0.55"/>
+
+      <!-- Zone: AWS -->
+      <rect x="224" y="88" width="784" height="336" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+      <rect x="236" y="92" width="96" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="284" y="101" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">AWS · SA-EAST-1</text>
+
+      <!-- Arrows (behind nodes) -->
+      <!-- PWA -> API Gateway -->
+      <line x1="192" y1="264" x2="240" y2="264" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <!-- PWA -> S3: direct PUT with the presigned URL -->
+      <path d="M 116,232 V 80 Q 116,72 124,72 H 708 Q 716,72 716,80 V 120" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <!-- API -> upload-url / analyze -->
+      <path d="M 392,252 H 408 Q 416,252 416,244 V 160 Q 416,152 424,152 H 440" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <line x1="392" y1="276" x2="440" y2="276" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <!-- upload-url -> S3 (presign) -->
+      <line x1="592" y1="152" x2="640" y2="152" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <!-- analyze -> DynamoDB (job row, key check) -->
+      <line x1="592" y1="284" x2="640" y2="284" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <!-- analyze -> worker: async invoke (headline) -->
+      <line x1="516" y1="296" x2="516" y2="344" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <!-- worker -> DynamoDB (result, charge one use) -->
+      <path d="M 592,360 H 608 Q 616,360 616,352 V 316 Q 616,308 624,308 H 640" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <!-- worker -> extract-text -->
+      <line x1="592" y1="392" x2="840" y2="392" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <!-- extract-text -> S3 (read PDF) -->
+      <path d="M 900,344 V 160 Q 900,152 892,152 H 792" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <!-- extract-text -> OpenRouter (vision OCR) -->
+      <line x1="916" y1="408" x2="916" y2="488" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <!-- worker -> OpenRouter (analysis) -->
+      <path d="M 516,408 V 512 Q 516,520 524,520 H 840" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+
+      <!-- Arrow labels -->
+      <rect x="196" y="244" width="40" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="216" y="253" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">HTTPS</text>
+      <rect x="380" y="52" width="88" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="424" y="61" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">PUT PDF · S3</text>
+      <rect x="592" y="132" width="48" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="616" y="141" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SIGN</text>
+      <rect x="526" y="314" width="40" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="546" y="323" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ASYNC</text>
+      <rect x="684" y="372" width="64" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="716" y="381" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GET TEXT</text>
+      <rect x="908" y="240" width="36" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="926" y="249" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">READ</text>
+      <rect x="926" y="442" width="28" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="940" y="451" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">OCR</text>
+      <rect x="648" y="500" width="64" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="680" y="509" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ANALYSIS</text>
+
+      <!-- Node: PWA (input/user) -->
+      <rect x="40" y="232" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="40" y="232" width="152" height="64" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+      <rect x="48" y="240" width="28" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
+      <text x="62" y="249" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">WEB</text>
+      <text x="116" y="268" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">React PWA</text>
+      <text x="116" y="284" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">CloudFront + S3</text>
+
+      <!-- Node: API Gateway (edge) -->
+      <rect x="240" y="232" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="240" y="232" width="152" height="64" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+      <rect x="248" y="240" width="32" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.22)" stroke-width="0.8"/>
+      <text x="264" y="249" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">EDGE</text>
+      <text x="316" y="268" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">API Gateway</text>
+      <text x="316" y="284" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">5 rps · 29 s cap</text>
+
+      <!-- Node: generate-upload-url -->
+      <rect x="440" y="120" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="440" y="120" width="152" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <rect x="448" y="128" width="20" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+      <text x="458" y="137" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">FN</text>
+      <text x="516" y="156" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">upload-url</text>
+      <text x="516" y="172" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">consent + key gate</text>
+
+      <!-- Node: analyze-contract -->
+      <rect x="440" y="232" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="440" y="232" width="152" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <rect x="448" y="240" width="20" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+      <text x="458" y="249" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">FN</text>
+      <text x="516" y="268" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">analyze-contract</text>
+      <text x="516" y="284" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">202 + poll · status</text>
+
+      <!-- Node: analyze-worker (focal) -->
+      <rect x="440" y="344" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="440" y="344" width="152" height="64" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+      <rect x="448" y="352" width="20" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
+      <text x="458" y="361" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">FN</text>
+      <text x="516" y="380" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">analyze-worker</text>
+      <text x="516" y="396" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">~80 s · charges 1 use</text>
+
+      <!-- Node: S3 uploads (store) -->
+      <rect x="640" y="120" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="640" y="120" width="152" height="64" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+      <rect x="648" y="128" width="20" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
+      <text x="658" y="137" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">S3</text>
+      <text x="716" y="156" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Uploads bucket</text>
+      <text x="716" y="172" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">PDFs expire in 24 h</text>
+
+      <!-- Node: DynamoDB (store) -->
+      <rect x="640" y="264" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="640" y="264" width="152" height="64" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+      <rect x="648" y="272" width="28" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
+      <text x="662" y="281" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">DDB</text>
+      <text x="716" y="300" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Analyses table</text>
+      <text x="716" y="316" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">jobs · keys · cache</text>
+
+      <!-- Node: extract-text -->
+      <rect x="840" y="344" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="840" y="344" width="152" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <rect x="848" y="352" width="20" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+      <text x="858" y="361" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">FN</text>
+      <text x="916" y="380" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">extract-text</text>
+      <text x="916" y="396" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">PDFBox · OCR fallback</text>
+
+      <!-- Node: OpenRouter (external) -->
+      <rect x="840" y="488" width="152" height="64" rx="6" fill="#f5f5f5"/>
+      <rect x="840" y="488" width="152" height="64" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+      <rect x="848" y="496" width="28" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
+      <text x="862" y="505" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">EXT</text>
+      <text x="916" y="524" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">OpenRouter</text>
+      <text x="916" y="540" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">LLM + vision models</text>
+
+      <!-- Legend strip -->
+      <line x1="40" y1="580" x2="1000" y2="580" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+      <text x="40" y="596" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND</text>
+      <rect x="40" y="608" width="14" height="10" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+      <text x="60" y="616" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Focal: long-running work</text>
+      <rect x="196" y="608" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="216" y="616" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Lambda (Java 21)</text>
+      <rect x="320" y="608" width="14" height="10" rx="2" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+      <text x="340" y="616" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Store</text>
+      <rect x="392" y="608" width="14" height="10" rx="2" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+      <text x="412" y="616" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Edge</text>
+      <rect x="460" y="608" width="14" height="10" rx="2" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+      <text x="480" y="616" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Client / external</text>
+      <line x1="584" y1="614" x2="612" y2="614" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <text x="620" y="616" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">HTTP call</text>
+      <line x1="696" y1="614" x2="724" y2="614" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <text x="732" y="616" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Async invoke (escapes the 29 s cap)</text>
+      <line x1="900" y1="614" x2="928" y2="614" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <text x="936" y="616" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">AWS call</text>
+    </svg>
+    </div>
+  </div>
+</body>
+</html>
