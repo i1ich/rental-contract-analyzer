@@ -20,7 +20,11 @@ export default function FindingCard({ finding }: { finding: Finding }) {
       {hasQuote ? (
         <blockquote className="finding-card__quote">&ldquo;{finding.clauseQuote}&rdquo;</blockquote>
       ) : (
-        <p className="finding-card__quote finding-card__quote--absent">Cláusula ausente en el contrato</p>
+        <p className="finding-card__quote finding-card__quote--absent">
+          {finding.quoteUnverified
+            ? 'No pudimos ubicar la cita textual en el contrato: verificá este punto en el documento'
+            : 'Cláusula ausente en el contrato'}
+        </p>
       )}
 
       <p className="finding-card__explanation">{finding.plainExplanation}</p>

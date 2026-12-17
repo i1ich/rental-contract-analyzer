@@ -53,6 +53,8 @@ for `textract.sa-east-1.amazonaws.com` fails outright). Rendering pages locally 
 transcribing them via the same OpenRouter integration already used for analysis sidesteps the
 region problem entirely instead of requiring a cross-region workaround.
 
+To send either step to a different provider (StepFun), see [LLM_PROVIDERS.md](LLM_PROVIDERS.md).
+
 ## Deploy
 
 ```sh

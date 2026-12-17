@@ -2,6 +2,7 @@ package com.leaselens;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.leaselens.llm.LlmProvider;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -13,12 +14,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Offline tests for {@link OpenRouterVisionClient}'s pure request-building and response-parsing
- * logic — the real HTTP round-trip to OpenRouter isn't exercised here (same convention as
+ * Offline tests for {@link LlmVisionClient}'s pure request-building and response-parsing
+ * logic — the real HTTP round-trip isn't exercised here (same convention as
  * {@code TextractOcrExtractorTest} not exercising a real Textract job before it), but everything
  * around it is: the exact JSON shape sent, and every response envelope shape it must handle.
  */
-class OpenRouterVisionClientTest {
+class LlmVisionClientTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -27,7 +28,7 @@ class OpenRouterVisionClientTest {
         byte[] page1 = {1, 2, 3};
         byte[] page2 = {4, 5, 6};
 
-        String body = OpenRouterVisionClient.buildRequestBody(List.of(page1, page2), "some/vision-model");
+        String body = LlmVisionClient.buildRequestBody(List.of(page1, page2), LlmProvider.OPENROUTER, "some/vision-model");
 
         JsonNode root = MAPPER.readTree(body);
         assertEquals("some/vision-model", root.path("model").asText());
@@ -51,11 +52,21 @@ class OpenRouterVisionClientTest {
 
     @Test
     void buildRequestBodyWithNoPagesStillProducesTheInstructionBlock() throws IOException {
-        String body = OpenRouterVisionClient.buildRequestBody(List.of(), "some/vision-model");
+        String body = LlmVisionClient.buildRequestBody(List.of(), LlmProvider.OPENROUTER, "some/vision-model");
 
         JsonNode content = MAPPER.readTree(body).path("messages").path(0).path("content");
         assertEquals(1, content.size());
         assertEquals("text", content.path(0).path("type").asText());
+    }
+
+    @Test
+    void stepFunRequestAsksForHighImageDetail() throws IOException {
+        String body = LlmVisionClient.buildRequestBody(List.of(new byte[] {1}), LlmProvider.STEPFUN, "step-3.7-flash");
+
+        JsonNode root = MAPPER.readTree(body);
+        assertEquals("high", root.path("messages").path(0).path("content").path(1)
+                .path("image_url").path("detail").asText());
+        assertEquals("low", root.path("reasoning_effort").asText());
     }
 
     @Test
@@ -64,7 +75,7 @@ class OpenRouterVisionClientTest {
                 {"choices":[{"message":{"role":"assistant","content":"texto del contrato"}}]}
                 """;
 
-        String text = OpenRouterVisionClient.parseTranscription(response);
+        String text = LlmVisionClient.parseTranscription(response);
 
         assertEquals("texto del contrato", text);
     }
@@ -75,11 +86,11 @@ class OpenRouterVisionClientTest {
                 {"choices":[{"message":{"role":"assistant"}}]}
                 """;
 
-        assertThrows(RuntimeException.class, () -> OpenRouterVisionClient.parseTranscription(response));
+        assertThrows(RuntimeException.class, () -> LlmVisionClient.parseTranscription(response));
     }
 
     @Test
     void parseTranscriptionThrowsOnMalformedJson() {
-        assertThrows(RuntimeException.class, () -> OpenRouterVisionClient.parseTranscription("not json"));
+        assertThrows(RuntimeException.class, () -> LlmVisionClient.parseTranscription("not json"));
     }
 }

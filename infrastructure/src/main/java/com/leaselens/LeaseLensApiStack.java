@@ -43,6 +43,17 @@ public class LeaseLensApiStack extends Stack {
      */
     private static final String OPENROUTER_VISION_MODEL_PARAM = "/leaselens/openrouter-vision-model";
 
+    // Switchable LLM provider (docs/LLM_PROVIDERS.md). All created outside CloudFormation and all
+    // optional: without them both steps go to OpenRouter.
+    private static final String LLM_PROVIDER_PARAM = "/leaselens/llm-provider";
+    private static final String LLM_VISION_PROVIDER_PARAM = "/leaselens/llm-vision-provider";
+    /** SecureString. */
+    private static final String STEPFUN_API_KEY_PARAM = "/leaselens/stepfun-api-key";
+    private static final String STEPFUN_BASE_URL_PARAM = "/leaselens/stepfun-base-url";
+    private static final String STEPFUN_MODEL_PARAM = "/leaselens/stepfun-model";
+    private static final String STEPFUN_VISION_MODEL_PARAM = "/leaselens/stepfun-vision-model";
+    private static final String STEPFUN_REASONING_EFFORT_PARAM = "/leaselens/stepfun-reasoning-effort";
+
     public LeaseLensApiStack(final Construct scope, final String id, final StackProps props,
                               final LeaseLensStorageStack storageStack) {
         super(scope, id, props);
@@ -58,18 +69,22 @@ public class LeaseLensApiStack extends Stack {
                 .code(Code.fromAsset("../functions/extract-text/target/extract-text.jar"))
                 .memorySize(1536)
                 .timeout(Duration.seconds(90))
-                .environment(Map.of(
-                        "BUCKET_NAME", storageStack.getContractUploadsBucket().getBucketName(),
+                .environment(Map.ofEntries(
+                        Map.entry("BUCKET_NAME", storageStack.getContractUploadsBucket().getBucketName()),
                         // Shares analyze-contract's DynamoDB table: OcrTextCache stores OCR'd
                         // text keyed by the S3 object's own ETag (an "ocr#"-prefixed partition
                         // key, distinguished from analyze-contract's raw content-hash keys) so a
                         // retry of the exact same upload reuses the same transcription instead
                         // of risking a different one from the non-deterministic vision model.
-                        "TABLE_NAME", storageStack.getAnalysesTable().getTableName(),
+                        Map.entry("TABLE_NAME", storageStack.getAnalysesTable().getTableName()),
                         // Secret (SecureString) — fetched at runtime via SSM SDK, never in plain env vars.
-                        "OPENROUTER_API_KEY_PARAM", OPENROUTER_API_KEY_PARAM,
+                        Map.entry("OPENROUTER_API_KEY_PARAM", OPENROUTER_API_KEY_PARAM),
                         // Model config (String) — fetched at runtime so it's changeable without redeploy.
-                        "OPENROUTER_VISION_MODEL_PARAM", OPENROUTER_VISION_MODEL_PARAM
+                        Map.entry("OPENROUTER_VISION_MODEL_PARAM", OPENROUTER_VISION_MODEL_PARAM),
+                        Map.entry("LLM_VISION_PROVIDER_PARAM", LLM_VISION_PROVIDER_PARAM),
+                        Map.entry("STEPFUN_API_KEY_PARAM", STEPFUN_API_KEY_PARAM),
+                        Map.entry("STEPFUN_BASE_URL_PARAM", STEPFUN_BASE_URL_PARAM),
+                        Map.entry("STEPFUN_VISION_MODEL_PARAM", STEPFUN_VISION_MODEL_PARAM)
                 ))
                 .build();
 
@@ -86,7 +101,11 @@ public class LeaseLensApiStack extends Stack {
                 .actions(List.of("ssm:GetParameter"))
                 .resources(List.of(
                         extractTextSsmBase + OPENROUTER_API_KEY_PARAM,
-                        extractTextSsmBase + OPENROUTER_VISION_MODEL_PARAM
+                        extractTextSsmBase + OPENROUTER_VISION_MODEL_PARAM,
+                        extractTextSsmBase + LLM_VISION_PROVIDER_PARAM,
+                        extractTextSsmBase + STEPFUN_API_KEY_PARAM,
+                        extractTextSsmBase + STEPFUN_BASE_URL_PARAM,
+                        extractTextSsmBase + STEPFUN_VISION_MODEL_PARAM
                 ))
                 .build());
         extractTextFn.addToRolePolicy(PolicyStatement.Builder.create()
@@ -140,13 +159,18 @@ public class LeaseLensApiStack extends Stack {
                 // terminal failures in the job record and returns normally, so a retry here would
                 // only ever repeat a genuine crash — and repeating a crashed LLM call costs money.
                 .retryAttempts(0)
-                .environment(Map.of(
-                        "TABLE_NAME", storageStack.getAnalysesTable().getTableName(),
-                        "EXTRACT_TEXT_FUNCTION_NAME", extractTextFn.getFunctionName(),
+                .environment(Map.ofEntries(
+                        Map.entry("TABLE_NAME", storageStack.getAnalysesTable().getTableName()),
+                        Map.entry("EXTRACT_TEXT_FUNCTION_NAME", extractTextFn.getFunctionName()),
                         // Secret (SecureString) — fetched at runtime via SSM SDK, never in plain env vars.
-                        "OPENROUTER_API_KEY_PARAM", OPENROUTER_API_KEY_PARAM,
+                        Map.entry("OPENROUTER_API_KEY_PARAM", OPENROUTER_API_KEY_PARAM),
                         // Model config (String) — fetched at runtime so it's changeable without redeploy.
-                        "OPENROUTER_MODEL_PARAM", OPENROUTER_MODEL_PARAM
+                        Map.entry("OPENROUTER_MODEL_PARAM", OPENROUTER_MODEL_PARAM),
+                        Map.entry("LLM_PROVIDER_PARAM", LLM_PROVIDER_PARAM),
+                        Map.entry("STEPFUN_API_KEY_PARAM", STEPFUN_API_KEY_PARAM),
+                        Map.entry("STEPFUN_BASE_URL_PARAM", STEPFUN_BASE_URL_PARAM),
+                        Map.entry("STEPFUN_MODEL_PARAM", STEPFUN_MODEL_PARAM),
+                        Map.entry("STEPFUN_REASONING_EFFORT_PARAM", STEPFUN_REASONING_EFFORT_PARAM)
                 ))
                 .build();
 
@@ -162,7 +186,12 @@ public class LeaseLensApiStack extends Stack {
                 .actions(List.of("ssm:GetParameter"))
                 .resources(List.of(
                         ssmBase + OPENROUTER_API_KEY_PARAM,
-                        ssmBase + OPENROUTER_MODEL_PARAM
+                        ssmBase + OPENROUTER_MODEL_PARAM,
+                        ssmBase + LLM_PROVIDER_PARAM,
+                        ssmBase + STEPFUN_API_KEY_PARAM,
+                        ssmBase + STEPFUN_BASE_URL_PARAM,
+                        ssmBase + STEPFUN_MODEL_PARAM,
+                        ssmBase + STEPFUN_REASONING_EFFORT_PARAM
                 ))
                 .build());
         analyzeWorkerFn.addToRolePolicy(PolicyStatement.Builder.create()

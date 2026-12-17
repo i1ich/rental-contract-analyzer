@@ -10,7 +10,8 @@ import com.leaselens.service.ExtractTextInvoker;
 import com.leaselens.service.ExtractTextResult;
 import com.leaselens.service.LambdaExtractTextInvoker;
 import com.leaselens.service.LicenseStore;
-import com.leaselens.service.OpenRouterAnalysisService;
+import com.leaselens.service.QuoteVerifier;
+import com.leaselens.service.LlmAnalysisService;
 import com.leaselens.service.ServiceException;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -74,7 +75,7 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
 
     /** No-arg constructor used by the Lambda runtime: wires up real AWS clients. */
     public AnalyzeWorkerHandler() {
-        this(new LambdaExtractTextInvoker(), DynamoDbClient.create(), new OpenRouterAnalysisService());
+        this(new LambdaExtractTextInvoker(), DynamoDbClient.create(), new LlmAnalysisService());
     }
 
     /** Package-private constructor for tests: allows injecting fakes for all AWS-touching seams. */
@@ -215,10 +216,10 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
             contractText = contractText.substring(0, MAX_CONTRACT_TEXT_LENGTH);
         }
 
-        // A key pinned to a specific model must not be served another model's cached analysis —
-        // that would defeat the point of testing it — so the model is part of the cache key.
-        // The default model keeps the plain text hash, leaving existing cache entries valid.
-        String contentHash = sha256Hex(model == null ? contractText : model + "\n" + contractText);
+        // A key pinned to a specific model (or a switched default provider) must not be served
+        // another model's cached analysis, so it is part of the cache key.
+        String namespace = analysisService.cacheNamespace(model);
+        String contentHash = sha256Hex(namespace == null ? contractText : namespace + "\n" + contractText);
 
         long cacheStartedAt = System.currentTimeMillis();
         AnalysisResult cached = loadFromCache(contentHash);
@@ -237,6 +238,10 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
                 "durationMs", System.currentTimeMillis() - modelStartedAt,
                 "textLength", contractText.length(),
                 "findings", result.getFindings() == null ? 0 : result.getFindings().size());
+        // Before caching: nothing leaves here quoting words the contract doesn't contain.
+        QuoteVerifier.Report quotes = QuoteVerifier.verify(contractText, result);
+        Log.event("quotes_verified",
+                "exact", quotes.exact(), "repaired", quotes.repaired(), "removed", quotes.removed());
         result.setCachedAt(null);
         saveToCache(contentHash, result);
         return result;

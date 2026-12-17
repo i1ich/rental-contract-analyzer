@@ -4,7 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.leaselens.model.AnalysisResult;
 import com.leaselens.model.Finding;
-import com.leaselens.service.OpenRouterAnalysisService;
+import com.leaselens.service.LlmAnalysisService;
+import com.leaselens.service.QuoteVerifier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -23,12 +24,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * T12 — Validation gate against the real golden set (see mvp3 plan).
  *
  * Runs every contract in the private golden-set directory through the REAL
- * {@link OpenRouterAnalysisService} (live call, routed through OpenRouter) and compares the
+ * {@link LlmAnalysisService} (live call, routed through OpenRouter) and compares the
  * findings against the human annotations.
  *
- * Gate criteria (the ship blocker): overall recall of annotated findings >= 80% AND zero
- * hallucinated quotes (every non-empty clauseQuote must be a verbatim substring of the
- * contract text, modulo whitespace/case/accents).
+ * Gate criteria, method v2 (2026-12-17). Results are NOT comparable with v1 runs (before that date),
+ * which scored the model's raw quotes. Now the output goes through {@link QuoteVerifier} first, as
+ * in production, and the ship blockers are: overall recall of annotated findings >= 80%; zero
+ * quotes the verifier had to REMOVE (the model quoted something that isn't in the contract); and
+ * every delivered quote an exact substring. Repaired near-copies are reported, not failed.
  *
  * Deliberately opt-in: it costs money and needs secrets, so it only runs when
  * GOLDEN_SET_DIR is set (plus OPENROUTER_API_KEY, or AWS creds + OPENROUTER_API_KEY_PARAM).
@@ -58,11 +61,14 @@ class GoldenSetValidationGateTest {
         assertTrue(annotationFiles.size() >= 3,
                 "Golden set must contain >= 3 annotated contracts, found " + annotationFiles.size());
 
-        OpenRouterAnalysisService service = new OpenRouterAnalysisService();
+        LlmAnalysisService service = new LlmAnalysisService();
 
         int expectedTotal = 0;
         int matchedTotal = 0;
         List<String> hallucinations = new ArrayList<>();
+        List<String> removedQuotes = new ArrayList<>();
+        int exactTotal = 0;
+        int repairedTotal = 0;
         List<String> misses = new ArrayList<>();
         List<Long> latenciesMs = new ArrayList<>();
         List<String> analysisFailures = new ArrayList<>();
@@ -106,12 +112,20 @@ class GoldenSetValidationGateTest {
             long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
             latenciesMs.add(elapsedMs);
 
-            String normalizedContract = normalize(contractText);
+            List<String> raw = result.getFindings().stream().map(Finding::getClauseQuote).toList();
+            QuoteVerifier.Report quotes = QuoteVerifier.verify(contractText, result);
+            exactTotal += quotes.exact();
+            repairedTotal += quotes.repaired();
+            for (int i = 0; i < raw.size(); i++) {
+                if (result.getFindings().get(i).isQuoteUnverified()) {
+                    removedQuotes.add(contractId + ": \"" + raw.get(i) + "\"");
+                }
+            }
             String haystack = normalize(findingsAsText(result));
 
             for (Finding f : result.getFindings()) {
                 String quote = f.getClauseQuote();
-                if (quote != null && !quote.isBlank() && !normalizedContract.contains(normalize(quote))) {
+                if (quote != null && !quote.isBlank() && !contractText.contains(quote)) {
                     hallucinations.add(contractId + ": \"" + quote + "\"");
                 }
             }
@@ -140,8 +154,9 @@ class GoldenSetValidationGateTest {
         }
 
         double recall = expectedTotal == 0 ? 0 : (double) matchedTotal / expectedTotal;
-        report.append(String.format(Locale.ROOT, "OVERALL recall: %.0f%% (%d/%d), hallucinated quotes: %d%n",
-                recall * 100, matchedTotal, expectedTotal, hallucinations.size()));
+        report.append(String.format(Locale.ROOT, "GATE v2 OVERALL recall: %.0f%% (%d/%d), quotes exact %d, repaired %d, removed %d, non-verbatim delivered %d%n",
+                recall * 100, matchedTotal, expectedTotal, exactTotal, repairedTotal,
+                removedQuotes.size(), hallucinations.size()));
         if (!latenciesMs.isEmpty()) {
             long worst = latenciesMs.stream().mapToLong(Long::longValue).max().orElse(0);
             double mean = latenciesMs.stream().mapToLong(Long::longValue).average().orElse(0);
@@ -152,13 +167,15 @@ class GoldenSetValidationGateTest {
         }
         if (!misses.isEmpty()) report.append("Missed: ").append(misses).append('\n');
         if (!hallucinations.isEmpty()) report.append("Hallucinated: ").append(hallucinations).append('\n');
+        if (!removedQuotes.isEmpty()) report.append("Removed: ").append(removedQuotes).append('\n');
         if (!analysisFailures.isEmpty()) report.append("Analysis failures: ").append(analysisFailures).append('\n');
         System.out.println(report);
 
         assertTrue(analysisFailures.isEmpty(),
                 "Model did not return usable output for every contract (the gate's \"valid JSON every "
                         + "time\" criterion): " + analysisFailures);
-        assertTrue(hallucinations.isEmpty(), "Hallucinated quotes found: " + hallucinations);
+        assertTrue(hallucinations.isEmpty(), "Non-verbatim quotes delivered: " + hallucinations);
+        assertTrue(removedQuotes.isEmpty(), "Model quoted text that isn't in the contract: " + removedQuotes);
         assertTrue(recall >= RECALL_GATE, String.format(Locale.ROOT,
                 "Recall %.0f%% below the %.0f%% gate. Missed: %s — loop back to T7 (prompt).",
                 recall * 100, RECALL_GATE * 100, misses));

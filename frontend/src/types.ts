@@ -7,6 +7,7 @@ export interface Finding {
   location: string
   plainExplanation: string
   whyItMatters: string
+  quoteUnverified?: boolean
 }
 
 export interface AnalysisResult {

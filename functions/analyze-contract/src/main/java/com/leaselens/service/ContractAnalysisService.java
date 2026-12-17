@@ -19,4 +19,11 @@ public interface ContractAnalysisService {
     default AnalysisResult analyze(String contractText, String model) {
         return analyze(contractText);
     }
+
+    /**
+     * What, besides the contract text, a cached result depends on; {@code null} for nothing.
+     */
+    default String cacheNamespace(String modelOverride) {
+        return modelOverride;
+    }
 }

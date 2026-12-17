@@ -12,6 +12,8 @@ public class Finding {
     private String location;
     private String plainExplanation;
     private String whyItMatters;
+    /** True when the model's quote could not be traced to the contract and was removed. */
+    private boolean quoteUnverified;
 
     public Finding() {
     }
@@ -23,6 +25,14 @@ public class Finding {
         this.location = location;
         this.plainExplanation = plainExplanation;
         this.whyItMatters = whyItMatters;
+    }
+
+    public boolean isQuoteUnverified() {
+        return quoteUnverified;
+    }
+
+    public void setQuoteUnverified(boolean quoteUnverified) {
+        this.quoteUnverified = quoteUnverified;
     }
 
     public String getSeverity() {

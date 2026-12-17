@@ -23,7 +23,7 @@ import java.util.Map;
  * vision-model OCR via {@link VisionOcrExtractor} (T6) so downstream code always gets a
  * best-effort {@code text} value rather than an empty one. This is not AWS Textract: Textract
  * has no regional endpoint in {@code sa-east-1}, where this stack is deployed, so OCR goes
- * through a vision-capable LLM reached via OpenRouter instead — see {@link OpenRouterVisionClient}.
+ * through a vision-capable LLM reached via OpenRouter instead — see {@link LlmVisionClient}.
  *
  * <p>The OCR step's output isn't fully deterministic between calls on the same image, so
  * successful transcriptions are cached by the object's own S3 ETag ({@link OcrTextCache}) —
@@ -60,7 +60,7 @@ public class ExtractTextHandler implements RequestHandler<Map<String, Object>, M
 
     /** No-arg constructor used by the Lambda runtime: wires up real AWS/OpenRouter clients. */
     public ExtractTextHandler() {
-        this(S3Client.create(), new OpenRouterVisionClient(),
+        this(S3Client.create(), new LlmVisionClient(),
                 new OcrTextCache(DynamoDbClient.create(), System.getenv("TABLE_NAME")));
     }
 

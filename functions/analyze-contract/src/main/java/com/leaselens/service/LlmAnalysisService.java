@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.leaselens.Log;
+import com.leaselens.llm.LlmProvider;
 import com.leaselens.model.AnalysisResult;
 import com.leaselens.model.Finding;
 import software.amazon.awssdk.services.ssm.SsmClient;
@@ -18,39 +19,21 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Calls OpenRouter's OpenAI-compatible chat completions endpoint to analyze rental contract
- * text against a checklist of common abusive/risky clauses seen in Uruguayan residential
- * rental contracts.
+ * Sends rental contract text to an LLM with a checklist of common abusive/risky clauses seen in
+ * Uruguayan residential rental contracts, over an OpenAI-compatible chat completions endpoint.
  *
- * OpenRouter is a single-key router in front of many providers' models (Anthropic, OpenAI,
- * free community models, etc.) — the model to use is just a config string
- * ({@code "anthropic/claude-sonnet-5"}, {@code "nvidia/nemotron-3-ultra-550b-a55b:free"}, ...),
- * which is exactly the "LLM: swappable, config in SSM" locked decision from the plan.
+ * Which platform and model is configuration, not code: see {@link LlmProvider}. A license key may
+ * pin its own ({@code "stepfun:step-5"}, {@code "anthropic/claude-haiku-5.5"}, ...).
  *
- * API key and model name are read once from SSM at cold start and cached for the lifetime of
- * the execution environment (mirrors VisionService's caching pattern in photolist-latam).
+ * Settings are read once from SSM at cold start and cached for the lifetime of the execution
+ * environment (mirrors VisionService's caching pattern in photolist-latam).
  */
-public class OpenRouterAnalysisService implements ContractAnalysisService {
+public class LlmAnalysisService implements ContractAnalysisService {
 
-    private static final String OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
-    // Default model routed through OpenRouter, used only when neither OPENROUTER_MODEL (env,
-    // local runs) nor OPENROUTER_MODEL_PARAM (SSM) yields a value — i.e. this is the silent
-    // fallback for a misconfigured or unreadable SSM param in production, not a normal path.
-    // It is therefore deliberately the model this project's own T12 golden-set gate has actually
-    // passed on (100% recall, 0 hallucinated quotes, 2026-07-13), so degrading to the fallback
-    // degrades cost, never correctness. Was `nvidia/nemotron-3-ultra-550b-a55b:free`, which is
-    // disqualified for this fallback: it takes ~85s on a real contract, well past API Gateway's
-    // hard, unconfigurable 29s integration timeout, so falling back to it would have turned any
-    // SSM read failure into a 504 on every request. Override via the SSM param (or the env var
-    // locally) to try other OpenRouter models.
-    private static final String DEFAULT_MODEL = "anthropic/claude-sonnet-5";
-    // A real Uruguayan rental contract with this checklist commonly needs 5-8K completion
-    // tokens for the full findings JSON; 4096 silently truncated mid-JSON on the golden set
-    // (finish_reason "length") during the first live T12 run against OpenRouter. 12000 leaves
-    // headroom for longer/denser contracts.
-    private static final int MAX_TOKENS = 12000;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     // T7 prompt — checklist grounded in Uruguayan rental law (DL 14.219, Ley 15.056,
@@ -153,9 +136,8 @@ public class OpenRouterAnalysisService implements ContractAnalysisService {
             alquiler, devolvé un summary que lo diga y "findings": [].
             """;
 
-    // Cached at cold-start; volatile ensures visibility across threads inside the same container.
-    private static volatile String cachedApiKey;
-    private static volatile String cachedModel;
+    // Cached per setting name for the lifetime of the execution environment.
+    private static final Map<String, String> SETTINGS = new ConcurrentHashMap<>();
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -168,20 +150,22 @@ public class OpenRouterAnalysisService implements ContractAnalysisService {
 
     @Override
     public AnalysisResult analyze(String contractText, String modelOverride) {
-        String model = modelOverride == null || modelOverride.isBlank() ? getModel() : modelOverride.trim();
+        LlmProvider.Target target = resolve(modelOverride);
+        LlmProvider provider = target.provider();
+        String model = target.model();
         String requestBody;
         try {
-            requestBody = buildRequestBody(contractText, model);
+            requestBody = buildRequestBody(contractText, target, reasoningEffort(provider));
         } catch (IOException e) {
-            throw new RuntimeException("Failed to build OpenRouter request", e);
+            throw new RuntimeException("Failed to build LLM request", e);
         }
 
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(chatUrl()))
-                .timeout(requestTimeout())
-                .header("Authorization", "Bearer " + getApiKey())
+                .uri(URI.create(chatUrl(provider)))
+                .timeout(requestTimeout(provider))
+                .header("Authorization", "Bearer " + apiKey(provider))
                 .header("Content-Type", "application/json")
-                // Optional but recommended by OpenRouter for attribution/rankings; harmless if ignored.
+                // Optional attribution headers used by OpenRouter; harmless if ignored.
                 .header("HTTP-Referer", "https://github.com/i1ich/rental-contract-analyzer")
                 .header("X-Title", "LeaseLens")
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody))
@@ -189,7 +173,7 @@ public class OpenRouterAnalysisService implements ContractAnalysisService {
 
         HttpResponse<String> response;
         // Latency and status of the one external dependency this system has. Without these two
-        // numbers a degradation of OpenRouter is indistinguishable from a bug in this code.
+        // numbers a degradation of the provider is indistinguishable from a bug in this code.
         long calledAt = System.currentTimeMillis();
         try {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
@@ -197,16 +181,17 @@ public class OpenRouterAnalysisService implements ContractAnalysisService {
             Thread.currentThread().interrupt();
             Log.warn("model_http_failed", "durationMs", System.currentTimeMillis() - calledAt,
                     "exceptionClass", e.getClass().getName());
-            throw new ServiceException("OpenRouter API request failed: " + e.getMessage());
+            throw new ServiceException("LLM API request failed: " + e.getMessage());
         } catch (IOException e) {
             Log.warn("model_http_failed", "durationMs", System.currentTimeMillis() - calledAt,
                     "exceptionClass", e.getClass().getName());
-            throw new ServiceException("OpenRouter API request failed: " + e.getMessage());
+            throw new ServiceException("LLM API request failed: " + e.getMessage());
         }
 
         Log.event("model_http_completed",
                 "status", response.statusCode(),
                 "durationMs", System.currentTimeMillis() - calledAt,
+                "provider", provider.id(),
                 "model", model,
                 // Body size, never body content: the response embeds quoted contract text.
                 "responseBytes", response.body() == null ? 0 : response.body().length());
@@ -215,99 +200,105 @@ public class OpenRouterAnalysisService implements ContractAnalysisService {
             // Do not leak contract text into error messages/logs — only status code and
             // the (contract-text-free) API error body are included.
             Log.warn("model_http_error", "status", response.statusCode());
-            throw new ServiceException("OpenRouter API error: HTTP " + response.statusCode());
+            throw new ServiceException("LLM API error: HTTP " + response.statusCode());
         }
 
         return parseAnalysisResult(response.body());
     }
 
-    private static String getApiKey() {
-        if (cachedApiKey != null) return cachedApiKey;
-        synchronized (OpenRouterAnalysisService.class) {
-            if (cachedApiKey != null) return cachedApiKey;
-            // Local/dev fallback (used by the T12 golden-set gate): a plain env var beats
-            // the SSM round-trip when running outside AWS.
-            String envKey = System.getenv("OPENROUTER_API_KEY");
-            if (envKey != null && !envKey.isBlank()) {
-                cachedApiKey = envKey;
-                return cachedApiKey;
-            }
-            String paramName = System.getenv("OPENROUTER_API_KEY_PARAM");
+    @Override
+    public String cacheNamespace(String modelOverride) {
+        if (modelOverride != null && !modelOverride.isBlank()) return modelOverride;
+        LlmProvider provider = defaultProvider();
+        // OpenRouter's default keeps the plain text hash, so results cached before providers were
+        // switchable stay valid. Any other default gets its own entries.
+        return provider == LlmProvider.OPENROUTER ? null : provider.id() + ":" + defaultModel(provider);
+    }
+
+    private static LlmProvider.Target resolve(String modelOverride) {
+        LlmProvider.Target pinned = LlmProvider.parseOverride(modelOverride, defaultProvider());
+        if (pinned != null) return pinned;
+        LlmProvider provider = defaultProvider();
+        return new LlmProvider.Target(provider, defaultModel(provider));
+    }
+
+    private static LlmProvider defaultProvider() {
+        return LlmProvider.parse(setting("LLM_PROVIDER", LlmProvider.OPENROUTER.id()));
+    }
+
+    private static String defaultModel(LlmProvider provider) {
+        return setting(provider.name() + "_MODEL", provider.defaultModel());
+    }
+
+    /** Only sent to StepFun; OpenRouter requests are unchanged. */
+    private static String reasoningEffort(LlmProvider provider) {
+        return provider == LlmProvider.STEPFUN ? setting("STEPFUN_REASONING_EFFORT", "medium") : null;
+    }
+
+    private static String apiKey(LlmProvider provider) {
+        String name = provider.name() + "_API_KEY";
+        return SETTINGS.computeIfAbsent(name, n -> {
+            String key = System.getenv(n);
+            if (key != null && !key.isBlank()) return key;
+            String paramName = System.getenv(n + "_PARAM");
             if (paramName == null || paramName.isBlank()) {
-                throw new IllegalStateException("OPENROUTER_API_KEY_PARAM env var not set");
+                throw new IllegalStateException(n + "_PARAM env var not set");
             }
             try (SsmClient ssm = SsmClient.create()) {
-                cachedApiKey = ssm.getParameter(GetParameterRequest.builder()
+                key = ssm.getParameter(GetParameterRequest.builder()
                                 .name(paramName).withDecryption(true).build())
                         .parameter().value();
             }
-            if (cachedApiKey == null || cachedApiKey.isBlank()) {
-                throw new IllegalStateException("OpenRouter API key SSM param is empty: " + paramName);
+            if (key == null || key.isBlank()) {
+                throw new IllegalStateException("LLM API key SSM param is empty: " + paramName);
             }
-            return cachedApiKey;
-        }
+            return key;
+        });
+    }
+
+    private static String setting(String name, String fallback) {
+        return SETTINGS.computeIfAbsent(name,
+                n -> LlmProvider.setting(n, fallback, System::getenv, LlmAnalysisService::readSsmString));
     }
 
     /**
-     * Reads model name from an env var override first (for local runs), then SSM, then
-     * falls back to DEFAULT_MODEL if neither is set.
+     * {@code <PROVIDER>_BASE_URL} overrides the host: a local model server for the golden-set eval
+     * (OPENROUTER_BASE_URL), or StepFun's Step Plan endpoint.
      */
-    private static String getModel() {
-        if (cachedModel != null) return cachedModel;
-        synchronized (OpenRouterAnalysisService.class) {
-            if (cachedModel != null) return cachedModel;
-            String envModel = System.getenv("OPENROUTER_MODEL");
-            if (envModel != null && !envModel.isBlank()) {
-                cachedModel = envModel;
-                return cachedModel;
-            }
-            String paramName = System.getenv("OPENROUTER_MODEL_PARAM");
-            cachedModel = readSsmString(paramName, DEFAULT_MODEL);
-            return cachedModel;
-        }
-    }
-
-    /**
-     * Local-run override for the golden-set eval: OPENROUTER_BASE_URL (the OpenAI-compatible base
-     * URL of a local server) replaces the OpenRouter host. Never set in Lambda, so production
-     * always uses {@link #OPENROUTER_CHAT_URL}.
-     */
-    private static String chatUrl() {
-        String base = System.getenv("OPENROUTER_BASE_URL");
-        if (base == null || base.isBlank()) return OPENROUTER_CHAT_URL;
+    private static String chatUrl(LlmProvider provider) {
+        String base = setting(provider.name() + "_BASE_URL", provider.defaultBaseUrl());
         return base.replaceAll("/+$", "") + "/chat/completions";
     }
 
     /**
-     * Only with the base-URL override on: local models can take minutes per contract, so the
-     * timeout comes from OPENROUTER_TIMEOUT_SECONDS (default 600). Without the override it stays
-     * at the 60s production value.
+     * With the OPENROUTER_BASE_URL env override on (never in Lambda), local models can take minutes
+     * per contract, so the timeout comes from OPENROUTER_TIMEOUT_SECONDS (default 600).
      */
-    private static Duration requestTimeout() {
+    private static Duration requestTimeout(LlmProvider provider) {
         String base = System.getenv("OPENROUTER_BASE_URL");
-        if (base == null || base.isBlank()) return Duration.ofSeconds(60);
+        if (provider != LlmProvider.OPENROUTER || base == null || base.isBlank()) {
+            return Duration.ofSeconds(provider.analysisTimeoutSeconds());
+        }
         String seconds = System.getenv("OPENROUTER_TIMEOUT_SECONDS");
         if (seconds == null || seconds.isBlank()) return Duration.ofSeconds(600);
         return Duration.ofSeconds(Long.parseLong(seconds.trim()));
     }
 
-    /** Helper: reads a plain-String SSM parameter; returns {@code fallback} on any error. */
-    private static String readSsmString(String paramName, String fallback) {
-        if (paramName == null || paramName.isBlank()) return fallback;
+    /** Reads a plain-String SSM parameter; returns null on any error. */
+    private static String readSsmString(String paramName) {
         try (SsmClient ssm = SsmClient.create()) {
-            String value = ssm.getParameter(GetParameterRequest.builder()
+            return ssm.getParameter(GetParameterRequest.builder()
                             .name(paramName).withDecryption(false).build())
                     .parameter().value();
-            return (value == null || value.isBlank()) ? fallback : value;
         } catch (Exception e) {
-            // Parameter may not exist yet during local testing — use default.
-            return fallback;
+            // Optional parameters usually don't exist — use the default.
+            return null;
         }
     }
 
-    private String buildRequestBody(String contractText, String model) throws IOException {
-        // OpenRouter speaks the OpenAI chat-completions shape: system prompt is its own
-        // message (not a top-level field like Anthropic's Messages API).
+    static String buildRequestBody(String contractText, LlmProvider.Target target, String reasoningEffort)
+            throws IOException {
+        // OpenAI chat-completions shape: system prompt is its own message.
         ObjectNode systemMessage = MAPPER.createObjectNode();
         systemMessage.put("role", "system");
         systemMessage.put("content", SYSTEM_PROMPT);
@@ -321,9 +312,13 @@ public class OpenRouterAnalysisService implements ContractAnalysisService {
         messages.add(userMessage);
 
         ObjectNode body = MAPPER.createObjectNode();
-        body.put("model", model);
-        body.put("max_tokens", MAX_TOKENS);
+        body.put("model", target.model());
+        body.put("max_tokens", target.provider().analysisMaxTokens());
         body.set("messages", messages);
+        if (target.provider() == LlmProvider.STEPFUN) {
+            body.putObject("response_format").put("type", "json_object");
+            if (reasoningEffort != null) body.put("reasoning_effort", reasoningEffort);
+        }
 
         return MAPPER.writeValueAsString(body);
     }
@@ -346,12 +341,12 @@ public class OpenRouterAnalysisService implements ContractAnalysisService {
                     "finishReason", firstChoice.path("finish_reason").asText(""),
                     "contentLength", assistantText == null ? 0 : assistantText.length());
             if (assistantText == null || assistantText.isBlank()) {
-                throw new ServiceException("OpenRouter response missing message content");
+                throw new ServiceException("LLM response missing message content");
             }
         } catch (ServiceException e) {
             throw e;
         } catch (Exception e) {
-            throw new ServiceException("Failed to parse OpenRouter response envelope: " + e.getMessage());
+            throw new ServiceException("Failed to parse LLM response envelope: " + e.getMessage());
         }
 
         String json = extractJsonPayload(assistantText);

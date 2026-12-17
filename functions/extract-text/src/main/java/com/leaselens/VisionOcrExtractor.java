@@ -13,7 +13,7 @@ import java.util.List;
 /**
  * OCR fallback for scanned/photographed PDFs (T6): renders every page to a PNG image locally
  * with PDFBox, then asks a {@link VisionTranscriptionClient} (a vision-capable LLM reached via
- * OpenRouter — see {@link OpenRouterVisionClient}) to transcribe them, so downstream code is
+ * OpenRouter — see {@link LlmVisionClient}) to transcribe them, so downstream code is
  * source-agnostic about whether text came from a native PDF text layer or from OCR.
  *
  * <p>This replaces an earlier AWS Textract-based implementation: Textract has no regional

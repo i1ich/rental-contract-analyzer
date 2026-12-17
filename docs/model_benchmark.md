@@ -7,6 +7,10 @@ context figure is the largest needle-in-a-haystack size where the planted fact w
 depths (10/50/90 %). The quality gate (T12) results are single runs on the 20-finding golden set.
 All runs were on one evening, so provider load at other times may differ.
 
+**The T12 column is gate method v1** (raw model quotes). Since 2026-12-17 the gate uses method v2
+(quotes verified by code first), and v2 results are not comparable with these: see
+[LLM_PROVIDERS.md](LLM_PROVIDERS.md).
+
 | Model | TTFT s | tok/s | Total s for 500 tok (p95) | Effective context | $ per 30K-in call | T12 gate (recall, s/contract) |
 |---|---|---|---|---|---|---|
 | openai/gpt-5.6-luna | 1.7 | 99–130 | 6.7 (7.4) | 128K | 0.007 | pass (19/20, 18 s) |

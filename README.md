@@ -59,6 +59,9 @@ Both LLM steps go through [OpenRouter](https://openrouter.ai): one key, and each
 string in SSM (`/leaselens/openrouter-model`, `/leaselens/openrouter-vision-model`), swappable
 without a redeploy.
 
+The provider itself is switchable too (OpenRouter by default, or StepFun), per step or per license
+key: see [`docs/LLM_PROVIDERS.md`](docs/LLM_PROVIDERS.md).
+
 ## Locked scope (MVP)
 
 - **Jurisdiction:** Montevideo, Uruguay only
@@ -81,9 +84,11 @@ without a redeploy.
 ## Quality gate
 
 `GoldenSetValidationGateTest` runs every contract in a private, human-annotated golden set through
-the real analysis service and enforces two ship criteria: **≥ 80% recall** of annotated findings
-and **zero hallucinated quotes** — every `clauseQuote` must be a verbatim substring of the contract
-text (modulo whitespace, case and accents). It is opt-in (`GOLDEN_SET_DIR`) because it costs money
+the real analysis service, then through the same quote verification as production, and enforces
+(method v2, since 2026-12-17): **≥ 80% recall** of annotated findings, **no quote the model made up**
+(one that can't be traced to the contract) and **every delivered `clauseQuote` an exact substring** of
+the contract. In production a near-copy is replaced by the contract's own passage; an untraceable
+quote is removed and the finding is flagged to the user. It is opt-in (`GOLDEN_SET_DIR`) because it costs money
 and needs secrets, and the golden set never lives in this repo — it is real contract data.
 
 Measured live on a cache-miss text-layer contract: **14 findings, 14/14 quotes verbatim**, settled

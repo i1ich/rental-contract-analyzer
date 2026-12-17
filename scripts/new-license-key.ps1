@@ -15,8 +15,8 @@
 
   -Prefix is a human-readable label at the start of the key (def, clh55, ...); it identifies
   whose key it is in logs (first 4 characters) but grants nothing by itself. -Model, if given,
-  is an OpenRouter model id stored on the license and used instead of the default model for
-  analyses run with this key.
+  is a model id stored on the license and used instead of the default model for analyses run with
+  this key: an OpenRouter id, or provider:model such as stepfun:step-5 (docs/LLM_PROVIDERS.md).
 
 .EXAMPLE
   ./scripts/new-license-key.ps1 -Owner "friend" -Uses 300
