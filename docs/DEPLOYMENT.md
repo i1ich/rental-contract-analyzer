@@ -178,9 +178,15 @@ Early revocation is independent of it: set `status` to `revoked` on the record.
 
 - **Renewal is manual.** After the 15th the old key answers 403 with
   `{"code":"LICENSE_EXPIRED"}` (the generic 403 would be less code, but "get a new key" needs a
-  different reaction than "try again", and it costs one extra field). Issue a replacement with
-  `./scripts/new-license-key.ps1 -Owner "<name>" -Prefix usr1` — **do this for `usr1_` after every
-  15th**, or the app will answer 403. There is no auto-renewal and no notification.
+  different reaction than "try again", and it costs one extra field). There is no auto-renewal and
+  no notification: **issue a new `usr1_` key after every 15th**, or the app will answer 403.
+
+  ```powershell
+  ./scripts/new-license-key.ps1 -Owner "first user (luna)" -Prefix usr1 -Model "openai/gpt-5.6-luna"
+  ```
+
+  Pass the old key's `model` again, if it had one. It is not carried over, and a key without it runs
+  on the default model.
 - **Keys issued before this feature have no `expiresAt` and never expire.** Backfill an existing
   key once (replace the key; this one is `usr1_…`'s, upper-cased, as stored):
 
