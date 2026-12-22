@@ -1,13 +1,17 @@
 package com.leaselens;
 
+import com.leaselens.service.AnalysisJobStore;
 import com.leaselens.service.LicenseStore;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 
 import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LicenseStoreTest {
@@ -57,31 +61,89 @@ class LicenseStoreTest {
         assertEquals("anthropic/claude-haiku-5.5", store.find("clh5_bbbb").model());
     }
 
+    /** Finishes a new job on the key, the only way a use is ever spent. */
+    private static AnalysisJobStore.Completion finishAJob(FakeDynamoDbClient db, String jobId) {
+        AnalysisJobStore jobs = new AnalysisJobStore(db, TABLE);
+        jobs.createPending(jobId);
+        return jobs.markDoneAndCharge(jobId, "{}", new LicenseStore(db, TABLE), "LL-AAAA-BBBB");
+    }
+
     @Test
-    void consumeOneDecrementsAndReportsWhatIsLeft() {
-        LicenseStore store = new LicenseStore(new FakeDynamoDbClient(), TABLE);
+    void eachFinishedJobSpendsOneUseAndReportsWhatIsLeft() {
+        FakeDynamoDbClient db = new FakeDynamoDbClient();
+        LicenseStore store = new LicenseStore(db, TABLE);
         store.create("LL-AAAA-BBBB", 3, "friend");
 
-        assertEquals(2, store.consumeOne("LL-AAAA-BBBB"));
-        assertEquals(1, store.consumeOne("LL-AAAA-BBBB"));
+        assertEquals(2, finishAJob(db, "job-1").remainingUses());
+        assertEquals(1, finishAJob(db, "job-2").remainingUses());
         assertEquals(1, store.find("LL-AAAA-BBBB").remainingUses());
     }
 
     @Test
-    void consumeOneNeverGoesBelowZero() {
-        LicenseStore store = new LicenseStore(new FakeDynamoDbClient(), TABLE);
+    void theCountNeverGoesBelowZero() {
+        FakeDynamoDbClient db = new FakeDynamoDbClient();
+        LicenseStore store = new LicenseStore(db, TABLE);
         store.create("LL-AAAA-BBBB", 1, "friend");
 
-        assertEquals(0, store.consumeOne("LL-AAAA-BBBB"));
-        assertEquals(-1, store.consumeOne("LL-AAAA-BBBB"));
+        assertEquals(AnalysisJobStore.Charge.CHARGED, finishAJob(db, "job-1").charge());
+        assertEquals(AnalysisJobStore.Charge.REFUSED, finishAJob(db, "job-2").charge());
         LicenseStore.License license = store.find("LL-AAAA-BBBB");
         assertEquals(0, license.remainingUses());
         assertFalse(license.isUsable());
     }
 
     @Test
-    void consumeOneOnAnUnknownKeyReportsNothingToSpend() {
-        assertEquals(-1, new LicenseStore(new FakeDynamoDbClient(), TABLE).consumeOne("LL-NOPE"));
+    void jobsFinishingAtTheSameTimeSpendExactlyTheUsesThereAre() throws Exception {
+        FakeDynamoDbClient db = new FakeDynamoDbClient();
+        LicenseStore store = new LicenseStore(db, TABLE);
+        store.create("LL-AAAA-BBBB", 3, "friend");
+
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(6);
+        try {
+            var results = pool.invokeAll(java.util.stream.IntStream.range(0, 6)
+                    .<java.util.concurrent.Callable<AnalysisJobStore.Charge>>mapToObj(
+                            i -> () -> finishAJob(db, "job-" + i).charge())
+                    .toList());
+            int charged = 0;
+            for (var result : results) {
+                if (result.get() == AnalysisJobStore.Charge.CHARGED) charged++;
+            }
+            assertEquals(3, charged);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(0, store.find("LL-AAAA-BBBB").remainingUses());
+    }
+
+    @Test
+    void anUnknownKeyCannotPay() {
+        assertEquals(AnalysisJobStore.Charge.REFUSED, finishAJob(new FakeDynamoDbClient(), "job-1").charge());
+    }
+
+    /** The gate and the charge must agree on every status an operator might leave in the record. */
+    @Test
+    void aStatusIsEitherActiveForBothTheGateAndTheChargeOrForNeither() {
+        for (String status : new String[] {null, "active", "ACTIVE", "revoked", "Revoked", "exhausted", "typo"}) {
+            FakeDynamoDbClient db = new FakeDynamoDbClient();
+            LicenseStore store = new LicenseStore(db, TABLE);
+            store.create("LL-AAAA-BBBB", 5, "friend");
+            db.setAttributeForTest("license#LL-AAAA-BBBB", "status",
+                    status == null ? null : AttributeValue.builder().s(status).build());
+
+            boolean passesTheGate = store.find("LL-AAAA-BBBB").isUsable();
+            boolean pays = finishAJob(db, "job-1").charge() == AnalysisJobStore.Charge.CHARGED;
+            assertEquals(passesTheGate, pays, "status " + status);
+        }
+    }
+
+    @Test
+    void creatingAKeyThatExistsDoesNotOverwriteIt() {
+        FakeDynamoDbClient db = new FakeDynamoDbClient();
+        LicenseStore store = new LicenseStore(db, TABLE);
+        store.create("LL-AAAA-BBBB", 3, "friend");
+
+        assertThrows(ConditionalCheckFailedException.class, () -> store.create("LL-AAAA-BBBB", 300, "other"));
+        assertEquals(3, store.find("LL-AAAA-BBBB").totalUses());
     }
 
     // ---- monthly expiry ---------------------------------------------------------------------

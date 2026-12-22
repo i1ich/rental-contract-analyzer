@@ -2,11 +2,10 @@ package com.leaselens.service;
 
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
-import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
-import software.amazon.awssdk.services.dynamodb.model.ReturnValue;
-import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem;
+import software.amazon.awssdk.services.dynamodb.model.Update;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -26,15 +25,19 @@ import java.util.Map;
  * checked on every read rather than by any scheduled job.
  *
  * <p>Checking and charging are deliberately separate. {@link #find} is a cheap read used to turn
- * away bad keys before any OCR/LLM money is spent; {@link #consumeOne} is the only thing that
- * decrements, and the worker calls it only once an analysis has actually succeeded — so a failed
- * analysis never costs the user a use.
+ * away bad keys before any OCR/LLM money is spent; {@link #spendOne} is the only thing that
+ * decrements, and it only ever runs in the transaction that records a finished analysis — so a
+ * failed analysis never costs the user a use.
  */
 public class LicenseStore {
 
     static final String KEY_PREFIX = "license#";
+    private static final String ACTIVE = "active";
 
     public enum Status { ACTIVE, EXHAUSTED, REVOKED }
+
+    /** What a key amounts to at a given moment, for the gate and for {@code /license-status} alike. */
+    public enum State { ACTIVE, EXHAUSTED, EXPIRED, REVOKED }
 
     /** Immutable snapshot of a license record. */
     public record License(int totalUses, int remainingUses, Status status, String model, Instant expiresAt) {
@@ -47,9 +50,24 @@ public class LicenseStore {
             return expiresAt != null && !now.isBefore(expiresAt);
         }
 
+        /**
+         * True if a finished analysis may be charged to this key. Expiry is deliberately not part of
+         * it: a job accepted before the key expired still completes.
+         */
+        public boolean isChargeable() {
+            return status == Status.ACTIVE && remainingUses > 0;
+        }
+
         /** A key can start a new analysis only if it is active, unexpired and has uses left. */
         public boolean isUsable(Instant now) {
-            return status == Status.ACTIVE && remainingUses > 0 && !isExpired(now);
+            return state(now) == State.ACTIVE;
+        }
+
+        /** The most permanent reason wins: a new key fixes "expired", nothing fixes "revoked". */
+        public State state(Instant now) {
+            if (status == Status.REVOKED) return State.REVOKED;
+            if (isExpired(now)) return State.EXPIRED;
+            return isChargeable() ? State.ACTIVE : State.EXHAUSTED;
         }
 
         public boolean isUsable() {
@@ -109,8 +127,7 @@ public class LicenseStore {
             return null;
         }
         AttributeValue statusAttr = item.get("status");
-        Status status = statusAttr == null || statusAttr.s() == null
-                ? Status.ACTIVE : Status.valueOf(statusAttr.s().toUpperCase(Locale.ROOT));
+        Status status = parseStatus(statusAttr == null ? null : statusAttr.s());
         return new License(
                 Integer.parseInt(item.get("totalUses").n()),
                 Integer.parseInt(item.get("remainingUses").n()),
@@ -121,31 +138,31 @@ public class LicenseStore {
     }
 
     /**
-     * Atomically spends one use. Returns the number of uses left afterwards, or {@code -1} if the
-     * key had none to spend (exhausted, revoked, or unknown). The condition lives in DynamoDB, not
-     * in a read-then-write here, so two analyses finishing at once can never take the count below
-     * zero.
+     * The write that spends one use, for the caller to put in the same transaction as the job's
+     * result: a use is charged if and only if that result is recorded.
+     *
+     * <p>Conditional on the balance still being {@code seenRemaining} (so the caller knows the exact
+     * balance afterwards, and the count can never go below zero) and on the key not having been
+     * revoked meanwhile. "Usable" means the same here as in {@link #find}: a record without a
+     * {@code status} is active.
      */
-    public int consumeOne(String key) {
+    public TransactWriteItem spendOne(String key, int seenRemaining) {
         requireTable();
-        try {
-            var response = dynamoDb.updateItem(UpdateItemRequest.builder()
-                    .tableName(tableName)
-                    .key(partitionKey(key))
-                    .updateExpression("SET remainingUses = remainingUses - :one, lastUsedAt = :now")
-                    .conditionExpression("remainingUses > :zero AND #st = :active")
-                    .expressionAttributeNames(Map.of("#st", "status"))
-                    .expressionAttributeValues(Map.of(
-                            ":one", number(1),
-                            ":zero", number(0),
-                            ":active", AttributeValue.builder().s("active").build(),
-                            ":now", AttributeValue.builder().s(Instant.now().toString()).build()))
-                    .returnValues(ReturnValue.UPDATED_NEW)
-                    .build());
-            return Integer.parseInt(response.attributes().get("remainingUses").n());
-        } catch (ConditionalCheckFailedException e) {
-            return -1;
+        if (seenRemaining <= 0) {
+            throw new IllegalArgumentException("no uses left to spend");
         }
+        return TransactWriteItem.builder().update(Update.builder()
+                .tableName(tableName)
+                .key(partitionKey(key))
+                .updateExpression("SET remainingUses = :left, lastUsedAt = :now")
+                .conditionExpression("remainingUses = :seen AND (attribute_not_exists(#st) OR #st = :active)")
+                .expressionAttributeNames(Map.of("#st", "status"))
+                .expressionAttributeValues(Map.of(
+                        ":left", number(seenRemaining - 1),
+                        ":seen", number(seenRemaining),
+                        ":active", AttributeValue.builder().s(ACTIVE).build(),
+                        ":now", AttributeValue.builder().s(Instant.now().toString()).build()))
+                .build()).build();
     }
 
     /** Creates a new active license on the default model. */
@@ -183,6 +200,16 @@ public class LicenseStore {
                 .item(item)
                 .conditionExpression("attribute_not_exists(contentHash)")
                 .build());
+    }
+
+    /**
+     * No status means active. Anything but the exact value written by {@link #create} is refused:
+     * records are edited by hand, and a typo must not leave a key half-working (accepted by the
+     * gate, refused by {@link #spendOne} after the model call has been paid for).
+     */
+    private static Status parseStatus(String value) {
+        if (value == null || ACTIVE.equals(value)) return Status.ACTIVE;
+        return "exhausted".equalsIgnoreCase(value) ? Status.EXHAUSTED : Status.REVOKED;
     }
 
     private static Map<String, AttributeValue> partitionKey(String key) {

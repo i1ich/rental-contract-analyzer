@@ -13,10 +13,12 @@ import com.leaselens.service.LicenseGate;
 import com.leaselens.service.LicenseStore;
 import com.leaselens.service.LambdaAnalysisWorkerInvoker;
 import com.leaselens.service.ServiceException;
+import com.leaselens.service.TransferConsentGate;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -88,8 +90,10 @@ public class AnalyzeContractHandler implements
             }
             return "GET".equals(method) ? getJobStatus(event) : startJob(event);
         } catch (ServiceException e) {
+            // The message names internal functions: for the log, not for the user.
             Log.warn("request_failed", "status", 502, "reason", e.getMessage());
-            return jsonResponse(502, Map.of("error", e.getMessage()));
+            return jsonResponse(502, Map.of("error",
+                    "No pudimos empezar el análisis. Probá de nuevo en unos minutos."));
         } catch (IllegalArgumentException e) {
             Log.warn("request_rejected", "status", 400, "reason", e.getMessage());
             return jsonResponse(400, Map.of("error", e.getMessage()));
@@ -120,6 +124,12 @@ public class AnalyzeContractHandler implements
             return jsonResponse(400, DisclaimerGate.rejectionBody());
         }
 
+        // Consent to the transfer abroad: a separate act from the disclaimer, checked the same way.
+        if (!TransferConsentGate.isGiven(request.getTransferConsent())) {
+            Log.warn("transfer_consent_missing", "status", 400);
+            return jsonResponse(400, TransferConsentGate.rejectionBody());
+        }
+
         // T18 gate: one cheap read, before any job record, OCR or LLM spend. Nothing is charged
         // here — the worker spends a use only once the analysis has actually succeeded.
         String licenseKey = null;
@@ -144,7 +154,8 @@ public class AnalyzeContractHandler implements
                 "keyPrefix", LicenseStore.keyPrefix(licenseKey),
                 // Evidence of acceptance: this line's timestamp + jobId (an anonymous id) + the
                 // version accepted. No IP, no contract content.
-                "disclaimerVersion", DisclaimerGate.CURRENT_VERSION);
+                "disclaimerVersion", DisclaimerGate.CURRENT_VERSION,
+                "transferConsent", true);
         return jsonResponse(202, Map.of("jobId", jobId, "status", "pending"));
     }
 
@@ -178,18 +189,8 @@ public class AnalyzeContractHandler implements
             return jsonResponse(403, Map.of("error", "La clave de acceso no es válida."));
         }
         Instant now = Instant.now();
-        String state;
-        if (license.status() == LicenseStore.Status.REVOKED) {
-            state = "revoked";
-        } else if (license.isExpired(now)) {
-            state = "expired";
-        } else if (license.remainingUses() <= 0) {
-            state = "exhausted";
-        } else {
-            state = "active";
-        }
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("state", state);
+        body.put("state", license.state(now).name().toLowerCase(Locale.ROOT));
         body.put("usable", license.isUsable(now));
         body.put("totalUses", license.totalUses());
         body.put("remainingUses", license.remainingUses());
@@ -212,6 +213,15 @@ public class AnalyzeContractHandler implements
             Log.warn("job_not_found", "status", 404);
             return jsonResponse(404, Map.of("error",
                     "No encontramos este análisis. Puede haber expirado — probá subir el contrato de nuevo."));
+        }
+
+        if (job.isStale(Instant.now())) {
+            // The worker was killed before it could write an outcome. Settling the job here (rather
+            // than only answering "error") also stops a worker that turns up late from charging it.
+            Log.warn("job_stale", "activeSince", String.valueOf(job.activeSince()));
+            jobStore.markFailed(jobId, 500, "El análisis se interrumpió antes de terminar. "
+                    + "No se descontó ningún uso de tu clave: probá de nuevo.");
+            job = jobStore.get(jobId);
         }
 
         // Only terminal polls are logged. A client polls every couple of seconds for ~90s, so

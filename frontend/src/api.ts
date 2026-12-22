@@ -13,7 +13,29 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
 // in sync manually since the two can't share a constant across the JS/Java boundary.
 export const MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  /** HTTP status of the answer; undefined when there was none. */
+  readonly status?: number
+  /** The analysis may still be running: waiting again for the same job can succeed. */
+  readonly canResume: boolean
+
+  constructor(message: string, options: { status?: number; canResume?: boolean } = {}) {
+    super(message)
+    this.status = options.status
+    this.canResume = options.canResume ?? false
+  }
+}
+
+const OFFLINE_MESSAGE = 'No pudimos conectarnos. Revisá tu conexión y probá de nuevo.'
+
+/** fetch() that reports an unreachable server as an ApiError instead of a raw TypeError. */
+async function request(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch {
+    throw new ApiError(OFFLINE_MESSAGE)
+  }
+}
 
 interface UploadUrlResponse {
   uploadUrl: string
@@ -22,10 +44,11 @@ interface UploadUrlResponse {
   expiresInSeconds: number
 }
 
-// The API refuses to issue an upload URL without a license key and the accepted disclaimer, exactly
-// like /analyze: the UI gate is a convenience, this is the enforcement.
+// The API refuses to issue an upload URL without a license key, the accepted disclaimer and the
+// transfer consent, exactly like /analyze: the UI gate is a convenience, this is the enforcement.
+// Callers only get here after the user ticked both boxes (see App).
 export async function requestUploadUrl(fileSizeBytes: number, licenseKey: string): Promise<UploadUrlResponse> {
-  const res = await fetch(`${API_BASE_URL}/upload-url`, {
+  const res = await request(`${API_BASE_URL}/upload-url`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -33,6 +56,7 @@ export async function requestUploadUrl(fileSizeBytes: number, licenseKey: string
       licenseKey: licenseKey.trim(),
       disclaimerAccepted: true,
       disclaimerVersion: DISCLAIMER_VERSION,
+      transferConsent: true,
     }),
   })
   if (!res.ok) {
@@ -42,7 +66,7 @@ export async function requestUploadUrl(fileSizeBytes: number, licenseKey: string
 }
 
 export async function uploadFile(uploadUrl: string, requiredContentType: string, file: File): Promise<void> {
-  const res = await fetch(uploadUrl, {
+  const res = await request(uploadUrl, {
     method: 'PUT',
     headers: { 'Content-Type': requiredContentType },
     body: file,
@@ -62,9 +86,12 @@ export async function uploadFile(uploadUrl: string, requiredContentType: string,
 // hundreds — and API Gateway is throttled at 5 req/s across all users (T13).
 const POLL_INTERVAL_MS = 2000
 
-// Ceiling on how long we wait before giving up. Sized off the worker's own 300s Lambda timeout
-// plus headroom: past this, the job is not slow, it is gone.
-const POLL_TIMEOUT_MS = 5 * 60 * 1000
+// Ceiling on how long we wait before giving up. The API itself declares a job dead 330s after it
+// started (AnalysisJobStore.STALE_AFTER_SECONDS), so this only has to be longer than that.
+const POLL_TIMEOUT_MS = 7 * 60 * 1000
+
+// About 15 seconds without a usable answer. A phone that switches networks needs more than a blip.
+const MAX_CONSECUTIVE_FAILURES = 8
 
 interface StartAnalysisResponse {
   jobId: string
@@ -116,28 +143,60 @@ export interface LicenseStatus {
 
 /** Read-only look at a key: how many uses are left and when it expires. Charges nothing. */
 export async function fetchLicenseStatus(licenseKey: string): Promise<LicenseStatus> {
-  const res = await fetch(`${API_BASE_URL}/license-status`, {
+  const res = await request(`${API_BASE_URL}/license-status`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ licenseKey: licenseKey.trim() }),
   })
   if (!res.ok) {
-    throw new ApiError((await safeErrorMessage(res)) ?? 'No pudimos verificar la clave.')
+    throw new ApiError((await safeErrorMessage(res)) ?? 'No pudimos verificar la clave.', { status: res.status })
   }
   return res.json() as Promise<LicenseStatus>
 }
 
+/** The analysis this tab is waiting for or showing. */
+export interface PendingJob {
+  jobId: string
+  startedAt: number
+}
+
+// Lets a reload pick the analysis up again instead of throwing away one that was already paid for.
+// sessionStorage, not localStorage: the job id is all it takes to read the result, so it should not
+// outlive the tab.
+const JOB_STORAGE = 'leaselens.job'
+
+export function loadPendingJob(): PendingJob | null {
+  try {
+    const job = JSON.parse(sessionStorage.getItem(JOB_STORAGE) ?? 'null') as Partial<PendingJob> | null
+    return typeof job?.jobId === 'string' && typeof job.startedAt === 'number'
+      ? { jobId: job.jobId, startedAt: job.startedAt }
+      : null
+  } catch {
+    return null
+  }
+}
+
+export function savePendingJob(job: PendingJob | null): void {
+  try {
+    if (job) sessionStorage.setItem(JOB_STORAGE, JSON.stringify(job))
+    else sessionStorage.removeItem(JOB_STORAGE)
+  } catch {
+    // Without storage a reload starts over, as it always did.
+  }
+}
+
 export async function startAnalysis(objectKey: string, licenseKey: string): Promise<string> {
-  const res = await fetch(`${API_BASE_URL}/analyze`, {
+  const res = await request(`${API_BASE_URL}/analyze`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     // The API refuses without these on every request; the caller only reaches this point after the
-    // user ticked the disclaimer checkbox (see DisclaimerAcceptance / App).
+    // user ticked both checkboxes (see DisclaimerAcceptance, TransferConsent and App).
     body: JSON.stringify({
       objectKey,
       licenseKey: licenseKey.trim(),
       disclaimerAccepted: true,
       disclaimerVersion: DISCLAIMER_VERSION,
+      transferConsent: true,
     }),
   })
   if (!res.ok) {
@@ -155,21 +214,25 @@ export async function startAnalysis(objectKey: string, licenseKey: string): Prom
  *
  * A transient network blip during a two-minute poll shouldn't destroy an analysis that is still
  * running and already paid for, so failed polls are tolerated and retried; only a run of
- * consecutive failures is treated as fatal.
+ * consecutive failures is treated as fatal, and even then the caller may wait for the job again.
+ *
+ * Aborting `signal` stops the polling; the promise then rejects with the signal's reason.
  */
-export async function waitForAnalysis(jobId: string): Promise<AnalysisOutcome> {
+export async function waitForAnalysis(jobId: string, signal: AbortSignal): Promise<AnalysisOutcome> {
   const deadline = Date.now() + POLL_TIMEOUT_MS
   let consecutiveFailures = 0
 
-  while (Date.now() < deadline) {
-    await sleep(POLL_INTERVAL_MS)
+  for (let first = true; Date.now() < deadline; first = false) {
+    if (!first) await sleep(POLL_INTERVAL_MS)
+    signal.throwIfAborted()
 
     let res: Response
     try {
-      res = await fetch(`${API_BASE_URL}/analyze/${encodeURIComponent(jobId)}`)
+      res = await fetch(`${API_BASE_URL}/analyze/${encodeURIComponent(jobId)}`, { signal })
     } catch {
-      if (++consecutiveFailures >= 3) {
-        throw new ApiError('Perdimos la conexión mientras analizábamos tu contrato. Probá de nuevo.')
+      signal.throwIfAborted()
+      if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        throw new ApiError('Perdimos la conexión, pero tu análisis puede seguir en curso.', { canResume: true })
       }
       continue
     }
@@ -180,8 +243,10 @@ export async function waitForAnalysis(jobId: string): Promise<AnalysisOutcome> {
       )
     }
     if (!res.ok) {
-      if (++consecutiveFailures >= 3) {
-        throw new ApiError((await safeErrorMessage(res)) ?? 'No pudimos analizar el contrato.')
+      if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        throw new ApiError('No pudimos consultar el estado de tu análisis, pero puede seguir en curso.', {
+          canResume: true,
+        })
       }
       continue
     }
@@ -197,7 +262,7 @@ export async function waitForAnalysis(jobId: string): Promise<AnalysisOutcome> {
     // status === 'pending' — keep waiting.
   }
 
-  throw new ApiError('El análisis está tardando más de lo esperado. Probá de nuevo en unos minutos.')
+  throw new ApiError('El análisis está tardando más de lo esperado.', { canResume: true })
 }
 
 function sleep(ms: number): Promise<void> {

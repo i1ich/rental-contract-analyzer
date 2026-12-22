@@ -7,6 +7,7 @@ import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,8 +19,9 @@ import java.util.regex.Pattern;
  * {@code quoteUnverified} — never shown as if it were the contract's words.
  *
  * <p>Matching is on words, ignoring case, accents and punctuation. A near match is accepted only if
- * at most {@link #MAX_ERROR_RATE} of the words differ and the numbers and negations are the same:
- * "8 meses" must not be repaired into "3 meses", nor "responde" into "no responde".
+ * at most {@link #MAX_ERROR_RATE} of the words differ and the numbers (in digits or in words) and
+ * negations are the same: "8 meses" must not be repaired into "3 meses", "seis meses" into "tres
+ * meses", nor "responde" into "no responde".
  */
 public final class QuoteVerifier {
 
@@ -31,7 +33,25 @@ public final class QuoteVerifier {
 
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{M}\\p{N}]+");
     private static final Pattern ELLIPSIS = Pattern.compile("\\[?(?:\\.{3,}|…)\\]?");
-    private static final List<String> NEGATIONS = List.of("no", "sin", "ni", "nunca", "tampoco");
+    // Both sets hold folded words (lower case, no accents), the form words() produces.
+    private static final Set<String> NEGATIONS = Set.of("no", "sin", "ni", "nunca", "tampoco", "jamas",
+            "nadie", "nada", "ningun", "ninguno", "ninguna");
+    /**
+     * "un", "una" and "uno" are left out: they are usually articles, and "un mes" against "dos meses"
+     * already differs in "dos". "treinta y uno" is covered by "treinta".
+     */
+    private static final Set<String> NUMBER_WORDS = Set.of("cero", "dos", "tres", "cuatro", "cinco", "seis",
+            "siete", "ocho", "nueve", "diez", "once", "doce", "trece", "catorce", "quince", "dieciseis",
+            "diecisiete", "dieciocho", "diecinueve", "veinte", "veintiun", "veintiuno", "veintiuna",
+            "veintidos", "veintitres", "veinticuatro", "veinticinco", "veintiseis", "veintisiete",
+            "veintiocho", "veintinueve", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta",
+            "ochenta", "noventa", "cien", "ciento", "doscientos", "doscientas", "trescientos",
+            "trescientas", "cuatrocientos", "cuatrocientas", "quinientos", "quinientas", "seiscientos",
+            "seiscientas", "setecientos", "setecientas", "ochocientos", "ochocientas", "novecientos",
+            "novecientas", "mil", "millon", "millones", "medio", "media", "mitad", "tercio", "doble",
+            "triple", "primer", "primero", "primera", "segundo", "segunda", "tercer", "tercero",
+            "tercera", "cuarto", "cuarta", "quinto", "quinta", "sexto", "sexta", "septimo", "septima",
+            "octavo", "octava", "noveno", "novena", "decimo", "decima");
 
     /** What happened to the quotes of one analysis. {@code exact} were already verbatim. */
     public record Report(int exact, int repaired, int removed) {}
@@ -153,7 +173,8 @@ public final class QuoteVerifier {
 
     private static List<String> critical(List<Word> words) {
         return words.stream().map(Word::text)
-                .filter(w -> NEGATIONS.contains(w) || w.chars().anyMatch(Character::isDigit))
+                .filter(w -> NEGATIONS.contains(w) || NUMBER_WORDS.contains(w)
+                        || w.chars().anyMatch(Character::isDigit))
                 .toList();
     }
 

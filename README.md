@@ -28,6 +28,7 @@ Uruguay-first, Spanish UI.
 Analysis is **asynchronous by necessity**: a real analysis takes ~80–92s on the model that passes
 the quality gate, while API Gateway caps a REST integration at a hard, unconfigurable 29s. `POST
 /analyze` returns `202` with a job id in ~300ms and the client polls `GET /analyze/{jobId}`.
+Reloading the page during an analysis resumes the same job instead of starting (and charging) another.
 
 ## Architecture
 
@@ -46,13 +47,15 @@ infrastructure, React/TS/Vite PWA on S3 + CloudFront.
 
 ```
 functions/        Java 21 Lambda modules (Maven)
-  generate-upload-url/  presigned PUT + declared-size guard, disclaimer + license gate
-  shared/               DisclaimerGate / LicenseStore / LicenseGate, compiled into both gated Lambdas
+  generate-upload-url/  presigned PUT + declared-size guard, disclaimer + consent + license gates
+  shared/               disclaimer, consent and license gates + LicenseStore, compiled into both gated Lambdas
   extract-text/         PDFBox text layer, vision-OCR fallback, ETag-keyed OCR cache
   analyze-contract/     async API handler + worker, OpenRouter analysis, content-hash cache
 infrastructure/   AWS CDK app (Java), one stack per concern
 frontend/         React + TypeScript + Vite PWA, Spanish UI
 docs/             DEPLOYMENT.md — deploy recipe, SSM params, smoke test, known issues
+spec/             what the system must do: invariants, model, oracle and test vectors
+scripts/          issue a license key, test its expiry rule
 ```
 
 Both LLM steps go through [OpenRouter](https://openrouter.ai): one key, and each model is a config
@@ -62,15 +65,28 @@ without a redeploy.
 The provider itself is switchable too (OpenRouter by default, or StepFun), per step or per license
 key: see [`docs/LLM_PROVIDERS.md`](docs/LLM_PROVIDERS.md).
 
+### A job ends once and is charged at most once
+
+![Job lifecycle: a pending job is claimed by one worker, then becomes done with one use charged in the same transaction, or failed with nothing charged](docs/job-lifecycle.png)
+
+The result and the charge are one DynamoDB transaction, so a crash can't take a use without
+delivering a result. Lambda may deliver the same event twice; only the delivery that claims the job
+does any work. These rules, and the ones that don't hold yet, are written down in
+[`spec/invariants.md`](spec/invariants.md) and checked by tests, shared vectors and a small Quint
+model: see [`spec/README.md`](spec/README.md).
+
 ## Locked scope (MVP)
 
 - **Jurisdiction:** Montevideo, Uruguay only
 - **Document type:** residential rental contracts only
 - **Input:** text-layer PDF **or** scanned/photographed PDF (vision-model OCR fallback), ≤ 10 MB,
   ≤ 20 pages for the OCR path
-- **No auth, no accounts** — anonymous, ephemeral analysis; uploads are deleted within 24h
+- **No auth, no accounts** — anonymous, ephemeral analysis; uploads are deleted within 24h, and the
+  transcribed text of a scan is kept for 48h (stated in the disclaimer)
 - Explicit **cross-border data transfer consent** gate before upload, on the basis of Uruguay's
-  Ley 18.331 art. 23 (the LLM call leaves the country); copy is draft pending the legal review
+  Ley 18.331 art. 23 (the LLM call leaves the country); copy is draft pending the legal review.
+  Enforced by the API too: without `transferConsent: true` both endpoints return 400
+  `TRANSFER_CONSENT_REQUIRED`
 - Mandatory disclaimer: *"herramienta educativa, no es asesoramiento legal"*
 - **API-enforced disclaimer acceptance**: `POST /upload-url` and `POST /analyze` return 400
   `DISCLAIMER_NOT_ACCEPTED` unless the request carries `disclaimerAccepted: true` and the current `disclaimerVersion`
@@ -103,12 +119,13 @@ The gate is model-agnostic: the same golden set was re-run against local models 
 ./mvnw -f functions/extract-text/pom.xml package
 ./mvnw -f functions/analyze-contract/pom.xml package
 ./mvnw -f infrastructure/pom.xml package    # build the CDK app
-cd frontend && npm install && npm run build
+cd frontend && npm install && npm run lint && npm run build
+node spec/check.mjs                         # invariants: vectors, PowerShell rule, Quint model
 ```
 
 Lambda modules must be packaged **before** `cdk synth`/`cdk deploy` — the CDK app loads prebuilt
 shaded jars via `Code.fromAsset(...)`. CI (GitHub Actions) builds and unit-tests all four Maven
-modules plus the frontend on every push; the golden-set gate is excluded there by design.
+modules, lints and builds the frontend and runs the spec checks on every push; the golden-set gate is excluded there by design.
 
 The frontend dev server (`cd frontend && npm run dev`) needs `VITE_API_BASE_URL` pointed at a
 deployed API to actually upload and analyze — see `frontend/.env.example`. Without it the upload

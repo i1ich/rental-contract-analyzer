@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.leaselens.service.DisclaimerGate;
 import com.leaselens.service.LicenseGate;
 import com.leaselens.service.LicenseStore;
+import com.leaselens.service.TransferConsentGate;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
@@ -25,7 +26,7 @@ import java.util.Map;
  *
  * <p>Gated exactly like {@code POST /analyze}: without it a bare {@code curl} would get a working
  * upload URL and land a file in S3 with no key and no disclaimer on record. Order is cheapest
- * first and always before S3: disclaimer (pure check), then license (one read-only DynamoDB get,
+ * first and always before S3: disclaimer and transfer consent (pure checks), then license (one read-only DynamoDB get,
  * never charged here — a use is spent only by the analysis worker), then the presigner.
  */
 public class GenerateUploadUrlHandler implements
@@ -91,6 +92,13 @@ public class GenerateUploadUrlHandler implements
         if (!DisclaimerGate.isAccepted(accepted, version)) {
             Log.warn("disclaimer_rejected", "status", 400, "sentVersion", version, "accepted", accepted);
             return jsonResponse(400, DisclaimerGate.rejectionBody());
+        }
+
+        Boolean transferConsent = request.path("transferConsent").isBoolean()
+                ? request.get("transferConsent").asBoolean() : null;
+        if (!TransferConsentGate.isGiven(transferConsent)) {
+            Log.warn("transfer_consent_missing", "status", 400);
+            return jsonResponse(400, TransferConsentGate.rejectionBody());
         }
 
         // License gate: read-only, nothing is charged here.

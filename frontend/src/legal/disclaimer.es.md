@@ -19,6 +19,10 @@ una medida de transparencia y de registro, no una garantía de protección legal
    páginas si subo una foto o un escaneo— se envía a proveedores de inteligencia artificial
    ubicados en Estados Unidos. Esa transferencia se acepta por separado, en la casilla
    correspondiente.
-6. **Registro de la aceptación.** Cada análisis registra la versión de este texto que aceptaste,
+6. **Texto de los escaneos.** Si subo una foto o un escaneo, el texto completo transcrito de mi
+   contrato se guarda durante 48 horas, para no repetir el procesamiento si vuelvo a intentarlo.
+   Pasado ese plazo deja de usarse y se elimina automáticamente; el borrado puede demorar unos
+   días más. Si el PDF ya trae el texto, ese texto no se guarda completo.
+7. **Registro de la aceptación.** Cada análisis registra la versión de este texto que aceptaste,
    la fecha y hora, el identificador técnico del análisis y los primeros caracteres de tu clave de
    acceso. No registra el contenido de tu contrato ni tu dirección IP.

@@ -48,7 +48,8 @@ export default function Disclaimer() {
         conserva hasta 48 horas para no repetir el procesamiento si volvés a intentarlo. El
         resultado del análisis —que incluye citas textuales de tu contrato— se conserva hasta 30
         días, identificado por un código derivado del texto y no por tu identidad, para mostrarte
-        el mismo resultado si subís el mismo contrato otra vez. Nunca guardamos el texto de tu
+        el mismo resultado si subís el mismo contrato otra vez. Al vencer cada plazo el borrado es
+        automático y puede demorar unos días más. Nunca guardamos el texto de tu
         contrato en nuestros registros técnicos.
       </p>
     </div>

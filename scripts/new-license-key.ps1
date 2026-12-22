@@ -47,10 +47,14 @@ $key = "$($Prefix.ToLowerInvariant())_$(New-Chunk 8)-$(New-Chunk 8)"
 $nowUtc = (Get-Date).ToUniversalTime()
 $now = $nowUtc.ToString("o")
 
-# Next 15th, 00:00 UTC, strictly after today's date (mirrors LicenseStore.nextExpiry).
-$fifteenth = [DateTime]::new($nowUtc.Year, $nowUtc.Month, 15, 0, 0, 0, [DateTimeKind]::Utc)
-if ($nowUtc.Day -ge 15) { $fifteenth = $fifteenth.AddMonths(1) }
-$expiresAt = $fifteenth.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+# Next 15th, 00:00 UTC, strictly after the given UTC date. Same rule as LicenseStore.nextExpiry; both
+# are checked against spec/vectors/license_expiry.jsonl (this one by scripts/test-license-expiry.ps1).
+function Get-NextExpiry([DateTime]$fromUtc) {
+    $fifteenth = [DateTime]::new($fromUtc.Year, $fromUtc.Month, 15, 0, 0, 0, [DateTimeKind]::Utc)
+    if ($fromUtc.Day -ge 15) { $fifteenth = $fifteenth.AddMonths(1) }
+    $fifteenth.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+}
+$expiresAt = Get-NextExpiry $nowUtc
 
 # The backend upper-cases whatever a user types before looking it up, so the stored key must be
 # upper-case too; the lower-case prefix is only how the key is displayed and logged.

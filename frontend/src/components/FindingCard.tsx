@@ -6,11 +6,15 @@ const SEVERITY_LABEL: Record<Finding['severity'], string> = {
   green: 'Favorable',
 }
 
-export default function FindingCard({ finding }: { finding: Finding }) {
+export default function FindingCard({ finding, index }: { finding: Finding; index: number }) {
   const hasQuote = finding.clauseQuote.trim().length > 0
 
   return (
-    <li className={`finding-card finding-card--${finding.severity}`}>
+    // The entrance is staggered over the first few cards only, so a long list isn't kept waiting.
+    <li
+      className={`finding-card finding-card--${finding.severity}`}
+      style={{ animationDelay: `${Math.min(index, 5) * 50}ms` }}
+    >
       <div className="finding-card__header">
         <span className={`severity-dot severity-dot--${finding.severity}`} aria-hidden="true" />
         <span className="finding-card__severity-label">{SEVERITY_LABEL[finding.severity]}</span>

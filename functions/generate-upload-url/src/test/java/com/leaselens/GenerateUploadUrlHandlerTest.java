@@ -63,6 +63,7 @@ class GenerateUploadUrlHandlerTest {
         body.put("licenseKey", KEY);
         body.put("disclaimerAccepted", true);
         body.put("disclaimerVersion", DisclaimerGate.CURRENT_VERSION);
+        body.put("transferConsent", true);
         return body;
     }
 
@@ -181,8 +182,7 @@ class GenerateUploadUrlHandlerTest {
     void exhaustedKeyIsRefusedWith403() throws Exception {
         FakeDynamoDbClient db = new FakeDynamoDbClient();
         LicenseStore store = new LicenseStore(db, TABLE);
-        store.create(KEY, 1, "friend");
-        store.consumeOne(KEY);
+        store.create(KEY, 0, "friend");
 
         assertNoUrlIssued(handler(db, true).handleRequest(post(goodBody()), null), 403);
     }
@@ -296,6 +296,22 @@ class GenerateUploadUrlHandlerTest {
     void disclaimerButNoKeyDirectApiCallIsRefused() throws Exception {
         assertNoUrlIssued(handler(dbWithKey(), true).handleRequest(post(Map.of(
                 "disclaimerAccepted", true,
-                "disclaimerVersion", DisclaimerGate.CURRENT_VERSION)), null), 401);
+                "disclaimerVersion", DisclaimerGate.CURRENT_VERSION,
+                "transferConsent", true)), null), 401);
+    }
+
+    // ---- transfer consent gate (GATE-2) -----------------------------------------------------
+
+    @Test
+    void withoutTransferConsentNoUrlIsIssued() throws Exception {
+        for (Object consent : new Object[] {null, false, "true"}) {
+            Map<String, Object> body = goodBody();
+            body.put("transferConsent", consent);
+
+            APIGatewayProxyResponseEvent response = handler(dbWithKey(), true).handleRequest(post(body), null);
+
+            assertNoUrlIssued(response, 400);
+            assertEquals("TRANSFER_CONSENT_REQUIRED", MAPPER.readTree(response.getBody()).get("code").asText());
+        }
     }
 }

@@ -7,6 +7,7 @@ import com.leaselens.model.AnalysisResult;
 import com.leaselens.service.AnalysisJobStore;
 import com.leaselens.service.ContractAnalysisService;
 import com.leaselens.service.ExtractTextInvoker;
+import com.leaselens.service.FindingNormalizer;
 import com.leaselens.service.ExtractTextResult;
 import com.leaselens.service.LambdaExtractTextInvoker;
 import com.leaselens.service.LicenseStore;
@@ -31,7 +32,8 @@ import java.util.Map;
  * Lambda), analyze it with an LLM, cache the structured result in DynamoDB keyed by a hash of the
  * contract *text* (not the S3 object key, and not the raw document itself — per the product's
  * privacy design, identical contract text uploaded under any S3 key hits the same cache entry,
- * and we never persist the raw PDF or its text, only the structured analysis result).
+ * and this handler stores only the structured analysis result, never the PDF or its text; the
+ * transcription of a scan is kept for 48h by extract-text, see PRIV-3 in spec/invariants.md).
  *
  * <p>This code used to run inside {@link AnalyzeContractHandler} on the synchronous request path.
  * It was moved here unchanged in substance because a real analysis takes ~83-92s and API Gateway
@@ -109,12 +111,19 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
         Log.setCorrelationId(jobId);
         long startedAt = System.currentTimeMillis();
         String keyPrefix = LicenseStore.keyPrefix(licenseKey);
+
+        // Asynchronous events are delivered at least once. Only the first delivery does the work.
+        if (!jobStore.claim(jobId)) {
+            Log.warn("duplicate_delivery_ignored", "keyPrefix", keyPrefix);
+            return "ignored";
+        }
         // Which key asked, and for which model, is what makes a test run on a non-default model
         // attributable. The prefix is the issuing label only — never the secret part of the key.
         String model = null;
+        LicenseStore.License license = null;
         if (licenseKey != null) {
             try {
-                LicenseStore.License license = licenseStore.find(licenseKey);
+                license = licenseStore.find(licenseKey);
                 model = license == null ? null : license.model();
             } catch (Exception e) {
                 // A lookup failure must not fail the analysis: fall back to the default model.
@@ -132,23 +141,37 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
                 return "failed";
             }
 
+            // Another job may have taken the last use since this one was accepted. Checking again
+            // here costs nothing (the record is already read) and saves a model call nobody can pay for.
+            if (license != null && !license.isChargeable()) {
+                return refuseLicense(jobId, license, startedAt);
+            }
+
             AnalysisResult result = analyze(objectKey.trim(), model);
             // T18: the one place a license use is spent — after success, never on acceptance or
             // failure, so a model error or timeout costs the user nothing. A cache hit still
-            // counts: the user got a result. The conditional update inside consumeOne is what
-            // keeps two jobs finishing at once from overdrawing the last use.
+            // counts: the user got a result. The charge and the result are one transaction.
+            String resultJson = MAPPER.writeValueAsString(result);
             Integer remainingUses = null;
-            if (licenseKey != null) {
-                int left = licenseStore.consumeOne(licenseKey);
-                if (left < 0) {
-                    Log.warn("analysis_failed", "status", 403, "reason", "license_exhausted",
-                            "durationMs", System.currentTimeMillis() - startedAt);
-                    jobStore.markFailed(jobId, 403, "Esta clave de acceso ya usó todos sus análisis.");
-                    return "failed";
+            boolean recorded;
+            if (licenseKey == null) {
+                recorded = jobStore.markDone(jobId, resultJson);
+            } else {
+                AnalysisJobStore.Completion completion =
+                        jobStore.markDoneAndCharge(jobId, resultJson, licenseStore, licenseKey);
+                if (completion.charge() == AnalysisJobStore.Charge.REFUSED) {
+                    return refuseLicense(jobId, completion.license(), startedAt);
                 }
-                remainingUses = left;
+                recorded = completion.charge() == AnalysisJobStore.Charge.CHARGED;
+                remainingUses = recorded ? completion.remainingUses() : null;
             }
-            jobStore.markDone(jobId, MAPPER.writeValueAsString(result), remainingUses);
+            if (!recorded) {
+                // The status poll had already given this job up as dead. Nothing was charged, and
+                // the analysis is cached, so trying again is quick.
+                Log.warn("result_discarded", "reason", "already_settled",
+                        "durationMs", System.currentTimeMillis() - startedAt);
+                return "ignored";
+            }
             // cachedAt is set only when the result came back from the cache (the fresh path
             // explicitly nulls it), so it doubles as the cache-hit flag without new state.
             Log.event("analysis_completed",
@@ -164,9 +187,11 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
             jobStore.markFailed(jobId, 422, e.getMessage());
             return "failed";
         } catch (ServiceException e) {
+            // e.getMessage() names providers and Lambdas: for the log, not for the user.
             Log.warn("analysis_failed", "status", 502, "reason", e.getMessage(),
                     "durationMs", System.currentTimeMillis() - startedAt);
-            jobStore.markFailed(jobId, 502, e.getMessage());
+            jobStore.markFailed(jobId, 502, "El servicio de análisis no respondió bien. "
+                    + "No se descontó ningún uso de tu clave: probá de nuevo en unos minutos.");
             return "failed";
         } catch (Exception e) {
             // Never leak raw contract text into logs or stored error messages: exception class,
@@ -183,6 +208,26 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
             }
             return "failed";
         }
+    }
+
+    /** Fails the job because its key can't pay for it, saying which of the possible reasons it is. */
+    private String refuseLicense(String jobId, LicenseStore.License license, long startedAt) {
+        String reason;
+        String message;
+        if (license == null) {
+            reason = "unknown";
+            message = "La clave de acceso no es válida.";
+        } else if (license.status() == LicenseStore.Status.REVOKED) {
+            reason = "revoked";
+            message = "Esta clave de acceso ya no está activa.";
+        } else {
+            reason = "exhausted";
+            message = "Esta clave de acceso ya usó todos sus análisis.";
+        }
+        Log.warn("analysis_failed", "status", 403, "reason", "license_" + reason,
+                "durationMs", System.currentTimeMillis() - startedAt);
+        jobStore.markFailed(jobId, 403, message);
+        return "failed";
     }
 
     private AnalysisResult analyze(String objectKey, String model) {
@@ -209,7 +254,8 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
                             + "reconocimiento óptico para escaneos). Verificá que sea un contrato "
                             + "de alquiler en formato PDF legible.");
         }
-        if (contractText.length() > MAX_CONTRACT_TEXT_LENGTH) {
+        boolean truncated = contractText.length() > MAX_CONTRACT_TEXT_LENGTH;
+        if (truncated) {
             // Never log the truncated-off content itself — just the fact and the length.
             Log.warn("text_truncated", "originalLength", contractText.length(),
                     "maxLength", MAX_CONTRACT_TEXT_LENGTH);
@@ -227,6 +273,9 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
                 "hit", cached != null,
                 "durationMs", System.currentTimeMillis() - cacheStartedAt);
         if (cached != null) {
+            // Entries cached before these guards existed go through them too.
+            FindingNormalizer.normalize(cached);
+            cached.setTruncated(truncated);
             return cached;
         }
 
@@ -242,6 +291,11 @@ public class AnalyzeWorkerHandler implements RequestHandler<Map<String, Object>,
         QuoteVerifier.Report quotes = QuoteVerifier.verify(contractText, result);
         Log.event("quotes_verified",
                 "exact", quotes.exact(), "repaired", quotes.repaired(), "removed", quotes.removed());
+        int severitiesReplaced = FindingNormalizer.normalize(result);
+        if (severitiesReplaced > 0) {
+            Log.warn("severity_replaced", "count", severitiesReplaced);
+        }
+        result.setTruncated(truncated);
         result.setCachedAt(null);
         saveToCache(contentHash, result);
         return result;

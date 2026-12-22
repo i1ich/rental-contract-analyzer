@@ -2,6 +2,7 @@ package com.leaselens;
 
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 
 import java.time.Instant;
@@ -9,6 +10,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Offline tests for {@link OcrTextCache}, fully in-memory via {@link FakeDynamoDbClient} — no
@@ -45,6 +47,22 @@ class OcrTextCacheTest {
         OcrTextCache cache = new OcrTextCache(dynamoDb, "leaselens-analyses-test");
 
         assertNull(cache.get("\"never-stored\""));
+    }
+
+    /** PRIV-3: the 48 hours the disclaimer promises. Changing one means changing the other. */
+    @Test
+    void theTranscriptionExpiresAfter48Hours() {
+        FakeDynamoDbClient dynamoDb = new FakeDynamoDbClient();
+        long before = Instant.now().getEpochSecond();
+
+        new OcrTextCache(dynamoDb, "leaselens-analyses-test").put("\"abc123\"", "texto reconocido");
+
+        long ttl = Long.parseLong(dynamoDb.getItem(GetItemRequest.builder()
+                .tableName("leaselens-analyses-test")
+                .key(Map.of("contentHash", AttributeValue.builder().s(OcrTextCache.cacheKey("abc123")).build()))
+                .build()).item().get("ttl").n());
+        long expected = before + 48 * 60 * 60;
+        assertTrue(ttl >= expected && ttl <= expected + 60, "ttl is " + (ttl - before) + "s away");
     }
 
     @Test

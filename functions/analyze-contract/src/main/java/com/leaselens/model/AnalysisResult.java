@@ -12,6 +12,8 @@ public class AnalysisResult {
     private String summary;
     private List<Finding> findings;
     private String cachedAt;
+    /** True when the document was longer than the analysis limit and only its beginning was read. */
+    private boolean truncated;
 
     public AnalysisResult() {
     }
@@ -35,6 +37,14 @@ public class AnalysisResult {
 
     public void setFindings(List<Finding> findings) {
         this.findings = findings;
+    }
+
+    public boolean isTruncated() {
+        return truncated;
+    }
+
+    public void setTruncated(boolean truncated) {
+        this.truncated = truncated;
     }
 
     public String getCachedAt() {

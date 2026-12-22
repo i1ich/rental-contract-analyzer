@@ -68,6 +68,25 @@ class QuoteVerifierTest {
     }
 
     @Test
+    void neverRepairsANumberInWordsOrALessCommonNegation() {
+        String contract = "El arrendatario entrega en garantia el equivalente a seis meses de alquiler vigente. "
+                + "El arrendador jamas respondera por los danos que sufra el mobiliario del inquilino.";
+        for (String altered : List.of(
+                "El arrendatario entrega en garantía el equivalente a tres meses de alquiler vigente.",
+                "El arrendador respondera por los danos que sufra el mobiliario del inquilino.")) {
+            Finding finding = new Finding("red", altered, "x", "y", "z");
+            QuoteVerifier.verify(contract, new AnalysisResult("s", List.of(finding)));
+            assertTrue(finding.isQuoteUnverified(), altered);
+        }
+        // The same words with only the spelling off are still repaired.
+        Finding close = new Finding("red",
+                "el arrendatario entrega en garantía el equivalente a seis meses de alquiler", "x", "y", "z");
+        QuoteVerifier.verify(contract, new AnalysisResult("s", List.of(close)));
+        assertEquals("El arrendatario entrega en garantia el equivalente a seis meses de alquiler",
+                close.getClauseQuote());
+    }
+
+    @Test
     void countsExactRepairedAndRemovedAndSkipsAbsentClauses() {
         AnalysisResult result = new AnalysisResult("s", List.of(
                 new Finding("red", "Depósito de 3 meses.", "a", "b", "c"),

@@ -372,7 +372,7 @@ public class LlmAnalysisService implements ContractAnalysisService {
         } catch (IOException e) {
             // Do not include the raw assistant text (which embeds contract content) in the
             // exception message — only note that parsing failed.
-            throw new ServiceException("Failed to parse OpenRouter analysis JSON");
+            throw new ServiceException("Failed to parse the analysis JSON");
         }
     }
 

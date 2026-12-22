@@ -33,20 +33,18 @@ public final class LicenseGate {
         if (license == null) {
             return new Rejection(403, "unknown", body("La clave de acceso no es válida."));
         }
-        if (license.status() == LicenseStore.Status.REVOKED) {
-            return new Rejection(403, "revoked", body("Esta clave de acceso ya no está activa."));
-        }
-        if (license.isExpired(now)) {
-            // A distinct code (not just the generic 403) because the fix differs: the user needs a
-            // fresh key, not a retry. Costs one extra field, so it is cheap even for one user.
-            Map<String, Object> body = body("Esta clave de acceso venció. Pedí una clave nueva.");
-            body.put("code", EXPIRED_CODE);
-            return new Rejection(403, "expired", body);
-        }
-        if (!license.isUsable(now)) {
-            return new Rejection(403, "exhausted", body("Esta clave de acceso ya usó todos sus análisis."));
-        }
-        return null;
+        return switch (license.state(now)) {
+            case ACTIVE -> null;
+            case REVOKED -> new Rejection(403, "revoked", body("Esta clave de acceso ya no está activa."));
+            case EXHAUSTED -> new Rejection(403, "exhausted", body("Esta clave de acceso ya usó todos sus análisis."));
+            case EXPIRED -> {
+                // A distinct code (not just the generic 403) because the fix differs: the user needs a
+                // fresh key, not a retry. Costs one extra field, so it is cheap even for one user.
+                Map<String, Object> body = body("Esta clave de acceso venció. Pedí una clave nueva.");
+                body.put("code", EXPIRED_CODE);
+                yield new Rejection(403, "expired", body);
+            }
+        };
     }
 
     private static Map<String, Object> body(String message) {

@@ -64,6 +64,11 @@ JAVA_HOME=/path/to/jdk21 npx aws-cdk@2.130.0 deploy LeaseLensApiStack
 JAVA_HOME=/path/to/jdk21 npx aws-cdk@2.130.0 deploy LeaseLensFrontendStack
 ```
 
+**Deploy the API and the frontend together, API first.** Since `transferConsent` was added
+(2026-12-22) the two versions don't mix: the older API rejects the new field as an invalid body, and
+the newer API refuses an older page with 400 `TRANSFER_CONSENT_REQUIRED`. Visitors with the old page
+cached get that 400 until they reload (see the service worker note under Known issues).
+
 ### Frontend (T11): build + sync before/after deploying the stack
 
 `LeaseLensFrontendStack` only creates the S3 bucket + CloudFront distribution — it does **not**
@@ -111,9 +116,10 @@ needed:
 curl -X POST https://<api-id>.execute-api.sa-east-1.amazonaws.com/prod/upload-url \
   -H 'Content-Type: application/json' \
   -d '{"fileSizeBytes": 123456, "licenseKey": "<access key>",
-       "disclaimerAccepted": true, "disclaimerVersion": "<version in frontend/src/legal/disclaimer.json>"}'
+       "disclaimerAccepted": true, "disclaimerVersion": "<version in frontend/src/legal/disclaimer.json>",
+       "transferConsent": true}'
 # => {"uploadUrl": "...", "objectKey": "uploads/<uuid>.pdf", "requiredContentType": "application/pdf", "expiresInSeconds": 900}
-#    Gated like step 3: without a valid key and the accepted disclaimer there is no URL at all.
+#    Gated like step 3: without a valid key, the accepted disclaimer and the consent there is no URL.
 
 # 2. PUT the PDF to that URL — Content-Type MUST match requiredContentType exactly, or S3
 #    rejects the signature (403).
@@ -125,7 +131,8 @@ curl -X PUT "<uploadUrl from step 1>" \
 curl -X POST https://<api-id>.execute-api.sa-east-1.amazonaws.com/prod/analyze \
   -H 'Content-Type: application/json' \
   -d '{"objectKey": "<objectKey from step 1>", "licenseKey": "<access key>",
-       "disclaimerAccepted": true, "disclaimerVersion": "<version in frontend/src/legal/disclaimer.json>"}'
+       "disclaimerAccepted": true, "disclaimerVersion": "<version in frontend/src/legal/disclaimer.json>",
+       "transferConsent": true}'
 # => 202 {"jobId": "<uuid>", "status": "pending"}
 
 # 4. Poll until it settles (the frontend polls every 2s).
@@ -149,15 +156,16 @@ curl -s -w '
 %{http_code}
 ' -X POST https://<api-id>.execute-api.sa-east-1.amazonaws.com/prod/analyze   -H 'Content-Type: application/json' -d '{"objectKey": "uploads/none.pdf", "licenseKey": "x"}'
 # Same with "disclaimerAccepted": false, or a wrong "disclaimerVersion": also 400, same code.
-# With the current version and a bad key the disclaimer passes and the license gate answers 403.
+# With the current version but no "transferConsent": 400 TRANSFER_CONSENT_REQUIRED.
+# With both and a bad key the license gate answers 403.
 
 # The same three checks against /upload-url — the bypass this endpoint used to have: a bare curl
-# must NOT get an "uploadUrl". Order is disclaimer (400) -> license (401/403) -> S3.
+# must NOT get an "uploadUrl". Order is disclaimer (400) -> consent (400) -> license (401/403) -> S3.
 curl -s -w '
 %{http_code}
 ' -X POST https://<api-id>.execute-api.sa-east-1.amazonaws.com/prod/upload-url   -H 'Content-Type: application/json' -d '{}'
-# => 400 DISCLAIMER_NOT_ACCEPTED, no "uploadUrl". With the current disclaimer fields but no
-#    "licenseKey": 401. With a wrong key: 403. Only a valid key + current disclaimer returns 200.
+# => 400 DISCLAIMER_NOT_ACCEPTED, no "uploadUrl". With the disclaimer fields and the consent
+#    but no "licenseKey": 401. With a wrong key: 403. Only all three together return 200.
 ```
 
 ### License keys: monthly expiry and remaining uses

@@ -20,6 +20,25 @@
   color: #4b5563;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Keyboard focus, the same everywhere. Headings only get focus from code, to move the reader. */
+:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+h2:focus {
+  outline: none;
+}
+
 /* Cross-border transfer consent (gates the upload zone) */
 
 .consent {
@@ -175,17 +194,15 @@
 .upload-zone {
   border: 2px dashed #9ca3af;
   border-radius: 0.75rem;
-  padding: 2.5rem 1.25rem;
+  padding: 2rem 1.25rem;
   text-align: center;
   background: #ffffff;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.upload-zone:hover,
-.upload-zone:focus-visible {
+.upload-zone:hover {
   border-color: #1f2937;
-  outline: none;
 }
 
 .upload-zone--drag-over {
@@ -193,9 +210,27 @@
   background: #eff6ff;
 }
 
-.upload-zone--disabled {
+.upload-zone--disabled,
+.upload-zone--disabled:hover {
   cursor: not-allowed;
-  opacity: 0.6;
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+}
+
+.upload-zone--disabled .upload-zone__title,
+.upload-zone--disabled .upload-zone__icon {
+  color: #64748b;
+}
+
+.upload-zone__icon {
+  display: block;
+  margin: 0 auto 0.6rem;
+  color: #2563eb;
+  transition: transform 0.2s ease;
+}
+
+.upload-zone--drag-over .upload-zone__icon {
+  transform: translateY(-4px);
 }
 
 .upload-zone__title {
@@ -220,42 +255,160 @@
   margin: 0.5rem 0 0;
 }
 
-/* Status panel (uploading / analyzing / error) */
+/* What is still missing before a file can be uploaded */
 
-.status-panel {
-  text-align: center;
-  padding: 2.5rem 1rem;
-}
-
-.status-panel p {
-  color: #374151;
-  margin: 0.75rem 0 0;
-}
-
-.status-panel__hint {
+.missing {
+  margin-top: 0.6rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: 0.5rem;
   font-size: 0.875rem;
-  color: #6b7280 !important;
-  margin-top: 0.35rem !important;
+  color: #475569;
 }
 
-.status-panel--error p {
-  color: #dc2626;
-  margin-bottom: 1rem;
+.missing p {
+  margin: 0;
 }
 
-.spinner {
-  width: 2rem;
-  height: 2rem;
-  margin: 0 auto;
-  border: 3px solid #e5e7eb;
-  border-top-color: #2563eb;
+.missing ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.missing--nudged {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+/* The wait: real steps, then what is being looked for */
+
+.progress {
+  padding: 1rem 0;
+}
+
+.progress__title,
+.failure h2 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 0.75rem;
+  background: #ffffff;
+}
+
+.steps__item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.9rem 1rem;
+  color: #64748b;
+}
+
+.steps__item + .steps__item {
+  border-top: 1px solid #e5e7eb;
+}
+
+.steps__item--active {
+  color: #1f2937;
+  font-weight: 600;
+}
+
+.steps__item--done {
+  color: #1f2937;
+}
+
+.steps__mark {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 1.4rem;
+  height: 1.4rem;
+  border: 2px solid #cbd5e1;
   border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+}
+
+.steps__item--active .steps__mark {
+  border-color: #dbeafe;
+  border-top-color: #2563eb;
+  animation: spin 0.9s linear infinite;
+}
+
+.steps__item--done .steps__mark {
+  border-color: #16a34a;
+  background: #16a34a;
+  color: #ffffff;
+  animation: pop 0.25s ease-out;
+}
+
+.steps__time {
+  margin-left: auto;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: #475569;
+}
+
+.progress__hint {
+  margin: 0.75rem 0 0;
+  font-size: 0.875rem;
+  color: #475569;
+}
+
+.progress__checks {
+  margin-top: 1.75rem;
+  font-size: 0.9rem;
+  color: #475569;
+}
+
+.progress__checks p {
+  margin: 0 0 0.4rem;
+  font-weight: 600;
+}
+
+.progress__checks ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.3rem 1rem;
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.failure {
+  padding: 1.5rem 0;
+}
+
+.failure p {
+  margin: 0 0 1.25rem;
+  color: #b91c1c;
+}
+
+.failure .button {
+  width: 100%;
+}
+
+.failure .button--secondary {
+  margin-top: 0.75rem;
 }
 
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes pop {
+  from {
+    transform: scale(0.6);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
   }
 }
 
@@ -321,9 +474,68 @@
   font-style: italic;
 }
 
+.notice {
+  padding: 0.75rem 1rem;
+  border: 1px solid #fcd34d;
+  border-radius: 0.5rem;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 0.9rem;
+}
+
+/* Severity filter. Stays in reach while scrolling a long list. */
+
+.filter {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 0.4rem;
+  margin: 1.25rem -1rem 0;
+  padding: 0.6rem 1rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: #f8fafc;
+}
+
+.filter::-webkit-scrollbar {
+  display: none;
+}
+
+.filter__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+  min-height: 2.5rem;
+  padding: 0 0.8rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #1f2937;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.filter__option:hover {
+  border-color: #64748b;
+}
+
+.filter__option[aria-pressed='true'] {
+  background: #1f2937;
+  border-color: #1f2937;
+  color: #ffffff;
+}
+
+.filter__count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
 .results-view__findings {
   list-style: none;
-  margin: 1.25rem 0 0;
+  margin: 0.5rem 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -343,6 +555,7 @@
   border-radius: 0.5rem;
   padding: 0.9rem 1rem;
   background: #ffffff;
+  animation: rise 0.25s ease-out backwards;
 }
 
 .finding-card--red {
@@ -406,7 +619,7 @@
 }
 
 .finding-card__quote--absent {
-  color: #9ca3af;
+  color: #64748b;
   font-style: normal;
 }
 
@@ -424,5 +637,21 @@
 @media (min-width: 480px) {
   .app {
     padding-top: 2rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  /* A spinner stopped mid-turn reads as broken; a full ring reads as "current". */
+  .steps__item--active .steps__mark {
+    animation: none;
+    border-color: #2563eb;
   }
 }

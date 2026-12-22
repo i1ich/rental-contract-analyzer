@@ -11,11 +11,11 @@ function inline(text: string): ReactNode[] {
   return text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 === 1 ? <strong key={i}>{part}</strong> : part))
 }
 
-/** Minimal renderer for the disclaimer file: one heading, then blocks separated by blank lines. */
+/** Minimal renderer for the disclaimer file: one heading, then paragraphs and numbered points. */
 function FullText() {
   const blocks = disclaimerText
     .replace(/\r\n/g, '\n')
-    .split(/\n\s*\n/)
+    .split(/\n\s*\n|\n(?=\d+\. )/)
     .map((block) => block.replace(/\n\s*/g, ' ').trim())
     .filter(Boolean)
   return (

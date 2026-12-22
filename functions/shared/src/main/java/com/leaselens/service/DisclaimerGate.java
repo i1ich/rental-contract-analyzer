@@ -17,7 +17,7 @@ import java.util.Map;
  */
 public final class DisclaimerGate {
 
-    public static final String CURRENT_VERSION = "2026-11-17.1";
+    public static final String CURRENT_VERSION = "2026-12-22.1";
 
     /** Machine-readable error code returned in the 400 body. */
     public static final String ERROR_CODE = "DISCLAIMER_NOT_ACCEPTED";

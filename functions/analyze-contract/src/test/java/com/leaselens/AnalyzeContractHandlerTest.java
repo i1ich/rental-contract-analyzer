@@ -9,6 +9,7 @@ import com.leaselens.service.DisclaimerGate;
 import com.leaselens.service.AnalysisWorkerInvoker;
 import com.leaselens.service.LicenseStore;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -57,7 +58,8 @@ class AnalyzeContractHandlerTest {
         return MAPPER.writeValueAsString(Map.of(
                 "objectKey", "contracts/fixture-01.pdf",
                 "disclaimerAccepted", true,
-                "disclaimerVersion", DisclaimerGate.CURRENT_VERSION));
+                "disclaimerVersion", DisclaimerGate.CURRENT_VERSION,
+                "transferConsent", true));
     }
 
     private static APIGatewayProxyRequestEvent getStatusOf(String jobId) {
@@ -110,8 +112,9 @@ class AnalyzeContractHandlerTest {
     @Test
     void statusReturnsTheResultOnceTheWorkerIsDone() throws Exception {
         FakeDynamoDbClient db = new FakeDynamoDbClient();
-        new AnalysisJobStore(db, TABLE).markDone("job-1",
-                "{\"summary\":\"resumen\",\"findings\":[],\"cachedAt\":null}");
+        AnalysisJobStore jobs = new AnalysisJobStore(db, TABLE);
+        jobs.createPending("job-1");
+        jobs.markDone("job-1", "{\"summary\":\"resumen\",\"findings\":[],\"cachedAt\":null}");
 
         APIGatewayProxyResponseEvent status =
                 new AnalyzeContractHandler(db, new RecordingWorkerInvoker()).handleRequest(getStatusOf("job-1"), null);
@@ -131,7 +134,9 @@ class AnalyzeContractHandlerTest {
     @Test
     void statusReportsAFailedAnalysisAsA200CarryingTheOriginalStatusCode() throws Exception {
         FakeDynamoDbClient db = new FakeDynamoDbClient();
-        new AnalysisJobStore(db, TABLE).markFailed("job-1", 422, "No pudimos extraer suficiente texto");
+        AnalysisJobStore jobs = new AnalysisJobStore(db, TABLE);
+        jobs.createPending("job-1");
+        jobs.markFailed("job-1", 422, "No pudimos extraer suficiente texto");
 
         APIGatewayProxyResponseEvent status =
                 new AnalyzeContractHandler(db, new RecordingWorkerInvoker()).handleRequest(getStatusOf("job-1"), null);
@@ -169,6 +174,7 @@ class AnalyzeContractHandlerTest {
         body.put("objectKey", "contracts/fixture-01.pdf");
         body.put("disclaimerAccepted", true);
         body.put("disclaimerVersion", DisclaimerGate.CURRENT_VERSION);
+        body.put("transferConsent", true);
         if (licenseKey != null) {
             body.put("licenseKey", licenseKey);
         }
@@ -219,8 +225,7 @@ class AnalyzeContractHandlerTest {
     void exhaustedKeyIsRejectedWith403() throws Exception {
         FakeDynamoDbClient db = new FakeDynamoDbClient();
         LicenseStore licenses = new LicenseStore(db, TABLE);
-        licenses.create("LL-AAAA-BBBB", 1, "friend");
-        licenses.consumeOne("LL-AAAA-BBBB");
+        licenses.create("LL-AAAA-BBBB", 0, "friend");
         RecordingWorkerInvoker worker = new RecordingWorkerInvoker();
 
         APIGatewayProxyResponseEvent response =
@@ -245,8 +250,12 @@ class AnalyzeContractHandlerTest {
     @Test
     void statusIncludesRemainingUsesWhenTheJobWasCharged() throws Exception {
         FakeDynamoDbClient db = new FakeDynamoDbClient();
-        new AnalysisJobStore(db, TABLE).markDone("job-1",
-                "{\"summary\":\"resumen\",\"findings\":[],\"cachedAt\":null}", 283);
+        LicenseStore licenses = new LicenseStore(db, TABLE);
+        licenses.create("LL-AAAA-BBBB", 284, "friend");
+        AnalysisJobStore jobs = new AnalysisJobStore(db, TABLE);
+        jobs.createPending("job-1");
+        jobs.markDoneAndCharge("job-1", "{\"summary\":\"resumen\",\"findings\":[],\"cachedAt\":null}",
+                licenses, "LL-AAAA-BBBB");
 
         APIGatewayProxyResponseEvent status = new AnalyzeContractHandler(db, new RecordingWorkerInvoker())
                 .handleRequest(getStatusOf("job-1"), null);
@@ -308,7 +317,9 @@ class AnalyzeContractHandlerTest {
         LicenseStore licenses = new LicenseStore(db, TABLE);
         Instant expiry = Instant.parse("2099-12-15T00:00:00Z");
         licenses.create("LL-AAAA-BBBB", 300, "friend", null, expiry);
-        licenses.consumeOne("LL-AAAA-BBBB");
+        AnalysisJobStore jobs = new AnalysisJobStore(db, TABLE);
+        jobs.createPending("job-1");
+        jobs.markDoneAndCharge("job-1", "{}", licenses, "LL-AAAA-BBBB");
 
         JsonNode status = licenseStatusOf(db, "  ll-aaaa-bbbb ");
 
@@ -337,8 +348,7 @@ class AnalyzeContractHandlerTest {
         FakeDynamoDbClient db = new FakeDynamoDbClient();
         LicenseStore licenses = new LicenseStore(db, TABLE);
         licenses.create("EXPIRED_KEY", 300, "a", null, Instant.now().minus(1, ChronoUnit.DAYS));
-        licenses.create("USED_UP_KEY", 1, "b");
-        licenses.consumeOne("USED_UP_KEY");
+        licenses.create("USED_UP_KEY", 0, "b");
 
         JsonNode expired = licenseStatusOf(db, "EXPIRED_KEY");
         assertEquals("expired", expired.get("state").asText());
@@ -393,6 +403,7 @@ class AnalyzeContractHandlerTest {
         if (version != null) {
             body.put("disclaimerVersion", version);
         }
+        body.put("transferConsent", true);
         return postWith(MAPPER.writeValueAsString(body));
     }
 
@@ -481,6 +492,87 @@ class AnalyzeContractHandlerTest {
 
         assertEquals(202, response.getStatusCode());
         assertEquals(1, worker.startedJobIds.size());
+    }
+
+    // ---- Transfer consent gate (GATE-2) -----------------------------------------------------
+
+    @Test
+    void requestWithoutTransferConsentIsRefusedAndTouchesNothing() throws Exception {
+        for (Object consent : new Object[] {null, false}) {
+            FakeDynamoDbClient db = new FakeDynamoDbClient();
+            RecordingWorkerInvoker worker = new RecordingWorkerInvoker();
+            Map<String, Object> body = new java.util.HashMap<>(MAPPER.readValue(acceptedBody(), Map.class));
+            body.put("transferConsent", consent);
+
+            APIGatewayProxyResponseEvent response = licensedHandler(db, worker)
+                    .handleRequest(postWith(MAPPER.writeValueAsString(body)), null);
+
+            assertEquals(400, response.getStatusCode());
+            assertEquals("TRANSFER_CONSENT_REQUIRED", MAPPER.readTree(response.getBody()).get("code").asText());
+            assertTrue(worker.startedJobIds.isEmpty());
+            assertTrue(db.getItemKeysForTest().isEmpty());
+        }
+    }
+
+    @Test
+    void aFieldThisVersionDoesNotKnowIsNotABadRequest() throws Exception {
+        Map<String, Object> body = new java.util.HashMap<>(MAPPER.readValue(acceptedBody(), Map.class));
+        body.put("somethingNewer", 1);
+
+        assertEquals(202, new AnalyzeContractHandler(new FakeDynamoDbClient(), new RecordingWorkerInvoker(), false)
+                .handleRequest(postWith(MAPPER.writeValueAsString(body)), null).getStatusCode());
+    }
+
+    // ---- A worker that died (JOB-2) ---------------------------------------------------------
+
+    @Test
+    void aJobWhoseWorkerDiedIsReportedAsFailedAndCanNoLongerComplete() throws Exception {
+        for (String since : new String[] {"createdAt", "startedAt"}) {
+            FakeDynamoDbClient db = new FakeDynamoDbClient();
+            AnalysisJobStore jobs = new AnalysisJobStore(db, TABLE);
+            jobs.createPending("job-1");
+            AnalyzeContractHandler handler = new AnalyzeContractHandler(db, new RecordingWorkerInvoker());
+
+            db.setAttributeForTest("job#job-1", since, secondsAgo(300));
+            assertEquals("pending", MAPPER.readTree(handler.handleRequest(getStatusOf("job-1"), null).getBody())
+                    .get("status").asText(), "the worker may still be running");
+
+            db.setAttributeForTest("job#job-1", since, secondsAgo(331));
+            APIGatewayProxyResponseEvent status = handler.handleRequest(getStatusOf("job-1"), null);
+            assertEquals(200, status.getStatusCode());
+            assertEquals("error", MAPPER.readTree(status.getBody()).get("status").asText());
+            assertEquals(500, MAPPER.readTree(status.getBody()).get("errorStatusCode").asInt());
+
+            assertFalse(jobs.claim("job-1"));
+            assertFalse(jobs.markDone("job-1", "{}"));
+        }
+    }
+
+    @Test
+    void aJobThatStartedLateIsTimedFromItsStart() throws Exception {
+        FakeDynamoDbClient db = new FakeDynamoDbClient();
+        AnalysisJobStore jobs = new AnalysisJobStore(db, TABLE);
+        jobs.createPending("job-1");
+        assertTrue(jobs.claim("job-1"));
+        db.setAttributeForTest("job#job-1", "createdAt", secondsAgo(500));
+
+        assertEquals("pending", MAPPER.readTree(new AnalyzeContractHandler(db, new RecordingWorkerInvoker())
+                .handleRequest(getStatusOf("job-1"), null).getBody()).get("status").asText());
+    }
+
+    private static AttributeValue secondsAgo(long seconds) {
+        return AttributeValue.builder().n(String.valueOf(Instant.now().getEpochSecond() - seconds)).build();
+    }
+
+    @Test
+    void aWorkerThatCannotBeStartedAnswers502WithoutInternals() throws Exception {
+        APIGatewayProxyResponseEvent response = new AnalyzeContractHandler(new FakeDynamoDbClient(),
+                (jobId, objectKey, licenseKey) -> {
+                    throw new com.leaselens.service.ServiceException("Failed to start the analysis worker: arn:aws");
+                }, false).handleRequest(postWith(acceptedBody()), null);
+
+        assertEquals(502, response.getStatusCode());
+        assertFalse(response.getBody().contains("arn:aws"));
     }
 
     @Test

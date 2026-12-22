@@ -14,4 +14,6 @@ export interface AnalysisResult {
   summary: string
   findings: Finding[]
   cachedAt: string | null
+  /** The document was too long and only its beginning was analyzed. Absent on older cached results. */
+  truncated?: boolean
 }

@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
-import { fetchLicenseStatus } from '../api'
+import { ApiError, fetchLicenseStatus } from '../api'
 import type { LicenseStatus } from '../api'
 
 interface LicenseKeyInputProps {
   value: string
   onChange: (value: string) => void
+  /** Told whether the server knows this key can't be used; false while that is unknown. */
+  onRejectedChange: (rejected: boolean) => void
 }
 
 // Keys look like "usr1_ABCDEFGH-JKLMNPQR"; nothing shorter than this can be one, so don't ask the
@@ -17,7 +19,7 @@ type Check =
   | { phase: 'idle' }
   | { phase: 'loading' }
   | { phase: 'done'; status: LicenseStatus }
-  | { phase: 'error'; message: string }
+  | { phase: 'error'; message: string; unknownKey: boolean }
 
 /**
  * Access key entry (T18). Shown above the upload zone, which stays disabled until a key is typed.
@@ -27,7 +29,7 @@ type Check =
  * date. That check charges nothing. The authoritative gate is still server-side when the file is
  * uploaded and the analysis requested.
  */
-export default function LicenseKeyInput({ value, onChange }: LicenseKeyInputProps) {
+export default function LicenseKeyInput({ value, onChange, onRejectedChange }: LicenseKeyInputProps) {
   const [check, setCheck] = useState<Check>({ phase: 'idle' })
   const [manualTick, setManualTick] = useState(0)
 
@@ -52,7 +54,9 @@ export default function LicenseKeyInput({ value, onChange }: LicenseKeyInputProp
           if (!cancelled) {
             setCheck({
               phase: 'error',
-              message: error instanceof Error ? error.message : 'No pudimos verificar la clave.',
+              // Anything but the API's own words (e.g. "Failed to fetch") is not for the user.
+              message: error instanceof ApiError ? error.message : 'No pudimos verificar la clave. Revisá tu conexión.',
+              unknownKey: error instanceof ApiError && error.status === 403,
             })
           }
         },
@@ -63,6 +67,9 @@ export default function LicenseKeyInput({ value, onChange }: LicenseKeyInputProp
       clearTimeout(timer)
     }
   }, [trimmed, checkable, manualTick])
+
+  const rejected = check.phase === 'done' ? !check.status.usable : check.phase === 'error' && check.unknownKey
+  useEffect(() => onRejectedChange(rejected), [rejected, onRejectedChange])
 
   return (
     <div className="license">
@@ -135,7 +142,7 @@ function StatusLine({ status }: { status: LicenseStatus }) {
   }
   return (
     <p className="license__status license__status--ok">
-      Te quedan {status.remainingUses} de {status.totalUses} análisis
+      {status.remainingUses === 1 ? 'Te queda' : 'Te quedan'} {status.remainingUses} de {status.totalUses} análisis
       {` · vence ${status.expiresAt ? 'el ' : ''}${expiry}`}.
     </p>
   )
